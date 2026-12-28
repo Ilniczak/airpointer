@@ -27,6 +27,13 @@ and the code that reads motion from a closed AirPods case. This fork adds:
   Mission Control, or up to start and stop dictation in Wispr Flow.
 - **Menu bar app:** AirPointer stays out of the Dock and the app switcher.
 
+<p align="center">
+  <img src="Assets/Readme/desk.webp" width="100%" alt="Desk mode: a closed AirPods case next to a laptop slides like a mouse, is tapped to click, is lifted at an edge to scroll, and is tipped onto its side to switch spaces">
+</p>
+
+This is an animation. The case is simulated, and desk mode's own code works out the
+pointer, the scrolling and the space switches from its motion. Only the tap is staged.
+
 Desk mode is the newest part and has had the least testing. See
 [Known limitations](#known-limitations).
 

@@ -12,7 +12,7 @@ case images come from, and the README's images.
 | `TapClick/click.wav` | A mouse button going down and up (96 ms) | The sound of a tap that clicks |
 | `NotchShimmer.wav` | Air and two glass bells (652 ms) | The sound of the notch opening |
 | `AppIcon.icns` | AirPointer's mark: the closed case, upright, on a dark tile | The app icon |
-| `Readme/` | The icon, the connect animation, and the app's screens | The project README |
+| `Readme/` | The icon, the connect and desk animations, and the app's screens | The project README |
 
 ## Sources and licenses
 
@@ -50,3 +50,13 @@ You need Pillow and ffmpeg. Run this from the project folder after a build:
 AirPointer.app/Contents/MacOS/AirPointer --check-home --preview-directory /tmp/previews
 python3 Scripts/make-readme-images.py /tmp/previews
 ```
+
+The desk animation, `Readme/desk.webp`, has its own script. It needs Xcode, Blender,
+and Python with numpy and Pillow, and takes a few minutes the first time:
+
+```sh
+zsh Scripts/desk-demo/make.sh
+```
+
+It moves a simulated case, lets the app's own desk mode work out the pointer, the
+scrolling and the space switches from it, and renders the same motion.
