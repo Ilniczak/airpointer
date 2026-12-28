@@ -160,8 +160,9 @@ flowchart TD
 **On a desk, the slide is worked out from motion.** The case has no sensor that sees
 the desk, so AirPointer follows a slide by its acceleration. Each slide counts from
 the moment the case was still, and a very slow, gentle slide moves the pointer less
-than it should, or not at all. The settings are tuned on simulated slides so far, not
-yet on real ones.
+than it should, or not at all. The settings were tuned on simulated slides, then
+corrected from recorded sessions on one real desk with one pair of AirPods Pro 3, so
+yours may behave differently.
 
 **Sessions end about 30 minutes after the lid closes.** The app does not set this
 limit. At that point motion stops, and the AirPods stay unreachable until you open
@@ -199,7 +200,7 @@ confirmed it yet.
 | Flicking does nothing | Flick twice quickly and about the same size, out and back each time, within about a second, then let your hand rest: the shortcut runs when the case settles back where the flicks started. Flick straight left, right, up or down, a little further than a small aiming move, and keep the twist small. There is no space beyond the first or the last one. The `flick` lines in the session's `native.log` say why a double flick that came close did not count, and where the space went. To switch spaces, the shortcuts in System Settings > Keyboard > Keyboard Shortcuts > Mission Control must be on. For Wispr Flow, it must be installed. |
 | Spaces switch when you do not mean to | Turn off Settings > Flicks > Flick to switch spaces. On a desk, turn off Settings > On a desk > Tip to switch spaces. |
 | The pointer does not move on the desk | Lay the case flat and leave it still for a moment. If AirPointer asks, slide it once away from you, about a hand's width, in a straight line. |
-| On the desk, the pointer goes the wrong way | Choose Recalibrate…, then slide the case once away from you. |
+| On the desk, the pointer goes the wrong way | Choose Recalibrate… and go through the desk setup again. |
 | A tap on the desk does not click | Let the case lie still for a moment, then tap its top. Just after you lift it or tilt it, wait a moment first. |
 
 ## How it works
