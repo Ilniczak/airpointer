@@ -13,6 +13,23 @@
   <img src="Assets/Readme/connect.gif" width="100%" alt="The connect steps: open the lid, close the lid, turn the case upright, and point">
 </p>
 
+## What this fork adds
+
+[AirPointer](https://github.com/musubipapi/airpointer) is by Andy Gao, who wrote the app
+and the code that reads motion from a closed AirPods case. This fork adds:
+
+- **Desk mode:** lay the closed case on your desk and slide it like a mouse. Tap its top
+  to click, lift the front or back to scroll, and tip it to a side to switch spaces. See
+  [On a desk, like a mouse](#on-a-desk-like-a-mouse).
+- **Twist to scroll:** while you aim, turn the case like a dial to scroll the page under
+  the pointer.
+- **Double flicks:** flick the case twice left or right to switch spaces, down for
+  Mission Control, or up to start and stop dictation in Wispr Flow.
+- **Menu bar app:** AirPointer stays out of the Dock and the app switcher.
+
+Desk mode is the newest part and has had the least testing. See
+[Known limitations](#known-limitations).
+
 ## Before you use it
 
 | Effect | What happens |
