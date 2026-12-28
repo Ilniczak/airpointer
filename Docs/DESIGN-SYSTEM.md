@@ -26,10 +26,12 @@ Every image, animation and instruction must match this. Nothing else.
 | Turn | Turns the closed case a quarter turn **clockwise**, so it stands upright with the lid edge on the right. | The closed case rotating 90° clockwise in place. |
 | Point | Aims the upright closed case at the screen. | The upright closed case (the logo pose). |
 | Click | Taps the **front** of the upright closed case: one tap left-clicks, with one short click sound from the Mac. | The upright closed case, with "Tap its front to click." |
+| Scroll | While aiming, turns the upright closed case like a dial: clockwise scrolls down, counterclockwise up, further is faster, and turning it back stops it. | The upright closed case, with "Twist it to scroll." |
+| Flick | Flicks the closed case twice the same way, out and back: left or right moves a space, down opens Mission Control, up starts or stops Wispr Flow dictation. | Settings ▸ Flicks |
 
 Never show or describe tapping the back of the case, holding the open case upright, or "keep the lid open", except in the Connect step.
 
-**There are no modes.** The closed case is the only pointer, from its motion and taps alone. A single tap on its front left-clicks whenever the pointer is pointing; there is no double click and no setting for tapping itself, and Pause or fn ⌃ stops tapping along with the cursor. There are no swipes. Never mention the microphone in the product. The only sounds are the tap’s click and the notch’s shimmer (below).
+**There are no modes.** The closed case is the only pointer, from its motion and taps alone. A single tap on its front left-clicks whenever the pointer is pointing, and two quick taps double-click; there is no setting for tapping itself, and Pause or fn ⌃ stops tapping along with the cursor. Twisting the case scrolls only while it's held turned, like a joystick without a spring, so scrolling isn't a mode either. The one other movement is a double flick (below), which runs a shortcut and leaves nothing on in AirPointer. Never mention the microphone in the product. The only sounds are the tap’s click and the notch’s shimmer (below).
 
 ## 3. Surfaces
 
@@ -41,7 +43,7 @@ Never show or describe tapping the back of the case, holding the open case uprig
 | Menu-bar popover | Live aim pad, Recenter, Pause, speed, then menu rows: Open AirPointer, Calibrate…, Disconnect (only while the closed case is connected), Settings…, Quit. | 320 wide |
 | Control HUD | A small non-activating capsule: "Pointing", "Paused — reason", "Disconnected — connect again, then open the lid", "Pointer stopped — allow AirPointer in Accessibility". | 40 tall, ≤ 480 wide |
 | Sheets | Attached to the main window, for a task that starts there. None are in use. | ≈ 420 wide |
-| Developer tools | Keep audio on Mac and the tap test window. Under **File ▸ Developer** only; never linked from the main flows. The test window uses the same parts as the product: a DEVELOPER eyebrow and status chip, a 22 pt title, one primary bottom-right. | 480 × 440 |
+| Developer tools | Keep audio on Mac and the tap test window. Under **Developer** in the menu an Option-click on the menu-bar icon opens, beside About, only; never linked from the main flows. The test window uses the same parts as the product: a DEVELOPER eyebrow and status chip, a 22 pt title, one primary bottom-right. | 480 × 440 |
 
 A flow should never open a second regular window to finish a task that started in the main window. Use the overlay, a sheet, or the page itself.
 
@@ -65,7 +67,7 @@ A flow should never open a second regular window to finish a task that started i
 
 Until the closed case is upright and held, the stage shows the step to do with it (`CaseStepView`: closed, opening, open, close, turn). After that it shows the live aim pad.
 
-**Pause never drops the connection.** Pause, fn ⌃, closing the window, opening Settings and display changes only stop the pointer (`ClosedCaseSession.pause`), and Resume continues at once. **Disconnect** is the one way to end it on purpose: a tertiary button on the Pointer page, a row in the popover and an item in the File menu, shown only while the closed case is connected. Quitting also disconnects. Cancel (esc) before the case is upright ends the attempt. Allow only ever opens the Accessibility list: losing Accessibility mid-session stops the pointer but keeps the connection.
+**Pause never drops the connection.** Pause, fn ⌃, opening Settings and display changes only stop the pointer (`ClosedCaseSession.pause`), and Resume continues at once. Closing the window doesn't: AirPointer lives in the menu bar, with no Dock icon, and keeps pointing with no window open. **Disconnect** is the one way to end it on purpose: a tertiary button on the Pointer page and a row in the popover, shown only while the closed case is connected. Quitting also disconnects. Cancel (esc) before the case is upright ends the attempt. Allow only ever opens the Accessibility list: losing Accessibility mid-session stops the pointer but keeps the connection.
 
 When a connection drops on its own, the page goes back to "Connect your AirPods", the notice bar says why and what to do, and the HUD shows "Disconnected — connect again, then open the lid". Disconnecting on purpose shows no notice.
 
@@ -75,7 +77,7 @@ When a connection drops on its own, the page goes back to "Connect your AirPods"
 
 ### Connecting from the notch
 
-fn ⌃ from any app drops the connect steps out of the notch (`NotchFlow.swift`), so nobody has to open the window. The panel hangs from the camera housing: a neck the notch's width, 7 pt concave fillets where it meets the menu bar's bottom edge, 20 pt outer top corners and 22 pt bottom corners, pure black fading to #1C1C1C. The case art sits in the middle, playing the same `CaseStepView` steps as the window (lid opening, closing, the quarter turn, upright); three progress bars (open, close, turn) sit under it, then the title and one line, all centered. It opens in about 0.3 s with a slight rebound and closes in about 0.26 s (the step first, then the shape); with Reduce Motion it appears and goes at once. It never takes focus or clicks. Each time it drops down it plays one shimmer (`Assets/NotchShimmer.wav`), on the Mac's output, never on a step change.
+fn ⌃ from any app, or the menu-bar switch while no window is showing, drops the connect steps out of the notch (`NotchFlow.swift`), so nobody has to open the window. The panel hangs from the camera housing: a neck the notch's width, 7 pt concave fillets where it meets the menu bar's bottom edge, 20 pt outer top corners and 22 pt bottom corners, pure black fading to #1C1C1C. The case art sits in the middle, playing the same `CaseStepView` steps as the window (lid opening, closing, the quarter turn, upright); three progress bars (open, close, turn) sit under it, then the title and one line, all centered. It opens in about 0.3 s with a slight rebound and closes in about 0.26 s (the step first, then the shape); with Reduce Motion it appears and goes at once. It never takes focus or clicks. Each time it drops down it plays one shimmer (`Assets/NotchShimmer.wav`), on the Mac's output, never on a step change.
 
 There's no Start Pointing at the end, from the notch or the window: with saved edges the pose the upright case settles in (within 2.5° for 0.4 s) is the center, and the cursor starts, even if it's held another way (Recalibrate fixes the aim then). Only the first time do the dots take over, and the notch tucks away. "Pointing" and "Paused" show for under two seconds, then the notch closes; a connection that drops on its own says why, in up to four lines, for at least four seconds and longer for a longer message. fn ⌃ cancels while connecting and pauses or resumes once pointing. The notch replaces the HUD on its own screen.
 
@@ -94,6 +96,14 @@ A cursor smaller than 2× grows to 2× while pointing and goes back on pause or 
 ### The tap's click
 
 Each tap that clicks plays one short sound, the same every time: a mouse button pressing down and coming back up (`Assets/TapClick/click.wav`, from cuelume's `mech` tap). Never vary it per tap. It plays on the Mac's output, so never in the AirPods. Settings ▸ Tap to click ▸ **Click sound** turns it off; it is on by default.
+
+### Scrolling
+
+While pointing, turning the upright case like a dial, about the way it points, scrolls what's under the pointer (`ClosedCaseScroll.swift`): clockwise scrolls down and counterclockwise up, turning it further scrolls faster, and turning it back stops it, as does going back to how the case usually sits or to where the hand just was. The pointer holds still while the page moves, then follows the aim again. Only a quick turn of about 18° or more, made by a hand that had settled with the pointer on the screen, counts: slow or small turns, aiming, picking the case up and turning it back never scroll. A tap while scrolling stops it without clicking, and so do aiming well away, Pause and fn ⌃. While it or flicks are on, a tap's click waits about 90 ms, so a sharp twist or the start of a flick, which jolts the case like a tap, doesn't click. Settings ▸ Scroll has **Twist to scroll** (on by default) and **Turning clockwise** (Scrolls down or Scrolls up); the Pointing subtitle adds "Twist it to scroll." while it's on.
+
+### Flicks
+
+Flicking the case twice the same way, out and back each time, runs a shortcut once the hand settles back where the flicks started (`ClosedCaseFlick.swift`): left and right press the Mac's own shortcuts to move a space (⌃← and ⌃→ unless changed in Keyboard Shortcuts), down opens Mission Control, and up opens Wispr Flow's link that starts its hands-free dictation or, on the next double flick up, the one that stops it, pressing no keys. Both flicks must be quick, alike in size and within about a second; one flick, slow sweeps, ordinary aiming and twisting to scroll never count, and swinging the case to and fro rarely does. The way that runs is the one the hand came back from, so flicks right after a quick aim the other way still run their own way. `Tests/FlickFixtures.csv` holds 29 recorded double flicks, at least 24 of which the flick check must keep running, each once, and recorded handling that must never flick. Settings ▸ Flicks has **Flick to switch spaces** (on by default). The product calls it a flick, never a swipe, gesture or shake.
 
 ## 4. Color
 
@@ -203,6 +213,8 @@ When a system control can't meet the rules in §4 (blue, translucent), draw a sm
 | case, lid, front, upright, light | shell, rear, vertical grip, IMU |
 | Recenter / Recalibrate… | Set center / Learn your grip / Calibrate axis |
 | Aim with the case. Tap its front to click. | mode, mic |
+| Twist it to scroll. Turning clockwise | roll, wheel, swipe, gesture |
+| Flick to switch spaces. Flick the case twice | swipe, gesture, shake |
 | Paused — reason | Error, Failed, code numbers |
 
 - Every paused or failed state names one action the person can take.
@@ -236,3 +248,14 @@ Review checklist:
 - [ ] Light, dark and Increase Contrast checked; Reduce Motion respected.
 - [ ] Works at the minimum window size (400 × 620) without clipping.
 - [ ] VoiceOver label and role on anything custom.
+
+## 14. Desk mode
+
+Desk mode (Settings > On a desk) uses the closed case lying flat like a mouse. It adds no main-window states:
+
+- It reuses Ready and Pointing. "Ready to slide" asks the person to lay the case flat. "Pointing" names the moves: slide, tap its top, lift its front or back.
+- Recenter is hidden, on the Pointer page and in the menu-bar popover, because a desk has no center. Recalibrate… opens the desk setup.
+- The desk setup is its own window, like the Tap Test: three steps (lay it flat, slide away ×3, slide right ×2), a chip with the step, a dark stage with the direction, a line saying why the last slide didn't count, dots for the slides that did, and a meter of the push now, against the push a slide needs (green past it). A counted slide plays Tink, the finished setup Glass. Pointing is paused until it's done; Done then leaves it pointing. It opens when desk mode is turned on, and from Settings › On a desk › Set Up Desk….
+- The HUD asks for only three things: "Lay the case flat on your desk", "Slide the case away from you" (to teach forward), and "Ready — slide it like a mouse". It repeats a request every few seconds while pointing, and never while paused.
+- Switching desk mode on or off while connected starts pointing again by itself once the case is ready, as connecting does, so the HUD's desk prompts guide the first slide (a tester who switched it on and slid a paused case saw nothing happen). While the case gets ready again (turned up for the air), the page shows it Ready with what to do, never a connection step: Start, fn ⌃ and the menu-bar switch never end the connection. Esc in Settings only leaves Settings.
+- Copy speaks of the case lying flat, sliding, tapping its top, lifting its front or back, and tipping it onto a side. It never says pitch, roll or tilt angle.

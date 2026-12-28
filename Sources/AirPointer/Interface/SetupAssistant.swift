@@ -69,6 +69,7 @@ final class SetupAssistant:NSObject,NSWindowDelegate {
         window.title="Set Up AirPointer";window.titleVisibility = .hidden
         window.titlebarAppearsTransparent=true;window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed=false;window.backgroundColor=HomePalette.canvas;window.delegate=self
+        window.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
         build();apply();window.center()
     }
 

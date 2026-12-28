@@ -26,6 +26,9 @@ func runHomeChecks()throws {
         try require(!views.contains{$0 is NSSegmentedControl || $0.accessibilityRole() == .radioGroup},"\(surface) still offers a choice of modes or sections")
     }
     if #available(macOS 15,*){try require(home.window.toolbar?.allowsDisplayModeCustomization==false && home.window.toolbar?.displayMode == .iconOnly,"The toolbar should stay icon-only, with no menu to change it")}
+    // Opening a window never switches Spaces: a Space slide right after would find no Space to the left.
+    let windows:[(String,NSWindow)]=[("The home window",home.window),("Setup",SetupAssistant().window),("The tap test",TapTestWindow{nil}.window)]
+    for (name,window) in windows{try require(window.collectionBehavior.isSuperset(of:[.moveToActiveSpace,.fullScreenAuxiliary]),"\(name) switches to the Space it first opened on")}
     home.updateControl(phase:.ready,inputsReady:true)
     home.show()
 
@@ -109,6 +112,42 @@ func runHomeChecks()throws {
     try require(settingsWords.contains("Click sound") && clickSwitch?.isOn==true,"Settings lost the click sound switch, or it starts off")
     clickSwitch!.setOn(false,animated:false);clickSwitch!.onChange?(false)
     try require(changedSettings?.clickSound==false && changedSettings?.speed==1.6,"The click sound switch did not change only the click sound")
+    // Twist to scroll is on by default, and it and its direction each change only themselves.
+    let scrollSwitch=content().compactMap{$0 as? InkSwitch}.first{$0.accessibilityLabel()=="Twist to scroll"}
+    try require(settingsWords.contains("Twist to scroll") && scrollSwitch?.isOn==true,"Settings lost the twist to scroll switch, or it starts off")
+    scrollSwitch!.setOn(false,animated:false);scrollSwitch!.onChange?(false)
+    try require(changedSettings?.scroll==false && changedSettings?.clockwiseScrollsDown==true && changedSettings?.clickSound==false && changedSettings?.speed==1.6,
+                "The twist to scroll switch did not change only scrolling")
+    let clockwise=content().compactMap{$0 as? NSPopUpButton}.first{$0.accessibilityLabel()=="Turning clockwise"}
+    try require(clockwise?.itemTitles==["Scrolls down","Scrolls up"] && clockwise?.indexOfSelectedItem==0 && clockwise?.isEnabled==false,
+                "Turning clockwise should offer down, then up, start on down, and wait while scrolling is off")
+    clockwise!.selectItem(at:1);NSApp.sendAction(clockwise!.action!,to:clockwise!.target,from:clockwise!)
+    try require(changedSettings?.clockwiseScrollsDown==false && changedSettings?.scroll==false,"Turning clockwise did not change only the direction")
+    // Flicks are on by default and have their own switch, which changes only them.
+    let flickSwitch=content().compactMap{$0 as? InkSwitch}.first{$0.accessibilityLabel()=="Flick to switch spaces"}
+    try require(settingsWords.contains("Flick to switch spaces") && flickSwitch?.isOn==true,"Settings lost the flick switch, or it starts off")
+    flickSwitch!.setOn(false,animated:false);flickSwitch!.onChange?(false)
+    try require(changedSettings?.flicks==false && changedSettings?.scroll==false && changedSettings?.clockwiseScrollsDown==false,"The flick switch did not change only flicks")
+    // Desk mode starts off with its own switch; lifting the front waits for it, and each changes only itself.
+    let deskSwitch=content().compactMap{$0 as? InkSwitch}.first{$0.accessibilityLabel()=="Use it like a mouse"}
+    let deskFront=content().compactMap{$0 as? NSPopUpButton}.first{$0.accessibilityLabel()=="Lifting the front"}
+    try require(settingsWords.contains("Use it like a mouse") && deskSwitch?.isOn==false && deskFront?.itemTitles==["Scrolls up","Scrolls down"] && deskFront?.isEnabled==false,
+                "Desk mode should start off, with lifting the front offering up, then down, and waiting for it")
+    deskSwitch!.setOn(true,animated:false);deskSwitch!.onChange?(true)
+    try require(changedSettings?.desk==true && changedSettings?.flicks==false && changedSettings?.deskFrontScrollsUp==true,"The desk switch did not change only desk mode")
+    let tipSwitch=content().compactMap{$0 as? InkSwitch}.first{$0.accessibilityLabel()=="Tip to switch spaces"}
+    try require(tipSwitch?.isOn==true && tipSwitch?.isEnabled==true,"Tipping to switch spaces should start on, and be there once desk mode is")
+    let deskSetupButton=content().compactMap{$0 as? RemoteButton}.first{$0.title=="Set Up Desk…"}
+    try require(deskSetupButton?.isEnabled==true,"Settings should offer the desk setup once desk mode is on")
+    // The desk setup window says what it waits for when there's no case to set up.
+    let deskSetupWindow=DeskSetupWindow{nil};defer{deskSetupWindow.window.orderOut(nil)}
+    deskSetupWindow.window.contentView!.layoutSubtreeIfNeeded()
+    let deskSetupWords=visible(deskSetupWindow.window.contentView!).compactMap{($0 as? NSTextField)?.stringValue}.joined(separator:" ")
+    try require(deskSetupWords.contains("Use it like a mouse") && deskSetupWindow.window.collectionBehavior.contains(.moveToActiveSpace),
+                "The desk setup should ask for desk mode first, and open on the Space in use")
+    // Settings keep what they change, so desk mode goes back off for the checks that follow.
+    deskSwitch!.setOn(false,animated:false);deskSwitch!.onChange?(false)
+    try require(changedSettings?.desk==false && tipSwitch?.isEnabled==false && deskSetupButton?.isEnabled==false,"The desk switch did not turn desk mode back off")
     try require(TapClickSound.shared.loaded,"The app bundle has no tap click sound")
     try require(NotchShimmerSound.shared.loaded,"The app bundle has no notch shimmer")
     try require(Bundle.main.url(forResource:"LICENSE-cuelume",withExtension:"txt") != nil,"The app bundle has no license for its sounds")
@@ -176,7 +215,18 @@ func runHomeChecks()throws {
         try require(disconnectButton()==nil,"\(phase) offered Disconnect before there was a connection")
     }
     home.updateControl(phase:.running,inputsReady:true)
-    try require(words().contains("Aim with the case. Tap its front to click."),"Pointing did not say how to aim and click")
+    try require(words().contains("Aim with the case. Tap its front to click.") && !words().contains("Twist it to scroll."),"Pointing did not say how to aim and click, or offered scrolling with it off")
+    home.updatePointerSettings(PointerSettingsState(screens:["Built-in display","Projector"],screen:0,speed:1))
+    try require(words().contains("Aim with the case. Tap its front to click. Twist it to scroll."),"Pointing did not say how to scroll")
+    // On a desk the page says how to slide, tap and scroll there, and offers no Recenter.
+    var onDesk=PointerSettingsState(screens:["Built-in display","Projector"],screen:0,speed:1);onDesk.desk=true
+    home.updatePointerSettings(onDesk)
+    try require(words().contains("Slide the case on your desk.") && !words().contains("Twist it to scroll.") && !content().contains{($0 as? RemoteButton)?.title=="Recenter"},
+                "Pointing on a desk did not say how to slide, or still offered aiming")
+    home.updateControl(phase:.ready,inputsReady:true)
+    try require(words().contains("Lay the closed case flat on your desk."),"Ready on a desk did not say to lay the case flat")
+    home.updatePointerSettings(PointerSettingsState(screens:["Built-in display","Projector"],screen:0,speed:1))
+    home.updateControl(phase:.running,inputsReady:true)
     home.updateControl(phase:.paused("Your AirPods disconnected."),inputsReady:true)
     try require(words().contains("Your AirPods disconnected."),"A pause reason was not shown")
 
@@ -385,6 +435,11 @@ func runHomeChecks()throws {
         setup.update(SetupState(link:.connected,accessibilityTrusted:true,calibrated:true,taps:SetupTaps(heard:1,mixed:true,failed:true)));try windowSnapshot("setup-tap-failed",setup.window,.aqua)
         setup.update(SetupState(link:.connected,accessibilityTrusted:true,calibrated:true,taps:SetupTaps(heard:3,learned:true)));try windowSnapshot("setup-finish",setup.window,.aqua)
         let tapTest=TapTestWindow{nil};try windowSnapshot("tap-test",tapTest.window,.aqua)
+        let deskSetup=DeskSetupWindow{nil};try windowSnapshot("desk-setup-off",deskSetup.window,.aqua)
+        deskSetup.render(.lay,count:0,needed:0,level:0,said:nil,layProgress:0.6);try windowSnapshot("desk-setup-lay",deskSetup.window,.aqua)
+        deskSetup.render(.away,count:2,needed:3,level:0.09,said:nil,layProgress:1);try windowSnapshot("desk-setup-away",deskSetup.window,.aqua)
+        deskSetup.render(.right,count:0,needed:2,level:0.03,said:"That went toward or away from you. Slide it to your right, then back.",layProgress:1)
+        try windowSnapshot("desk-setup-right-refused",deskSetup.window,.darkAqua)
         var tapRun=TapTestRun(start:0);for k in 0..<8{tapRun.click(at:2.5+Double(k)*2)};tapRun.rejected(at:18.5,"not on the front, alignment 0.71")
         for k in 0..<7{tapRun.click(at:25.2+Double(k)*0.3)}
         for k in 0..<5{tapRun.aim(at:33.2+Double(k)*2.5,.zero);tapRun.click(at:33.3+Double(k)*2.5);if k>0{tapRun.aim(at:34+Double(k)*2.5,CGPoint(x:0.3,y:0))}};tapRun.click(at:34);tapRun.click(at:60)
@@ -418,5 +473,5 @@ func runHomeChecks()throws {
         NSGraphicsContext.restoreGraphicsState()
         try sheet.representation(using:.png,properties:[:])?.write(to:folder.appendingPathComponent("menu-bar-icon.png"))
     }
-    print("PASS: one primary action per phase, pointer-only surfaces (no mode, microphone, Gestures or Practice on home, settings, setup or menu bar), four-step setup, the notch's connect steps and plain settings")
+    print("PASS: one primary action per phase, pointer-only surfaces (no mode, microphone, Gestures or Practice on home, settings, setup or menu bar), four-step setup, the notch's connect steps, plain settings, twist to scroll and flicks")
 }

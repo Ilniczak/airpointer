@@ -136,4 +136,15 @@ export class Grip {
   const x=(dot(v,r)*uu-dot(v,u)*ru)/d,y=(dot(v,u)*rr-dot(v,r)*ru)/d;
   return [Math.max(0,Math.min(1,.5+x/2)),Math.max(0,Math.min(1,.5-y/2))];
  }
+ // For twist to scroll: the turn about the way the case points (right×up, toward the person) since the center, in degrees,
+ // counterclockwise as the person sees it; the aim without that turn, in degrees across and up; and that aim on the
+ // screen, unclamped, where 1 is a calibration dot. Aiming leaves the turn alone and turning leaves the aim alone.
+ twist(q){
+  if(!this.center||!this.right||!this.up)return null;
+  const n=unit(cross(this.right,this.up)),across=unit(this.right),deg=180/Math.PI;
+  let r=multiply(inverse(this.center),q);if(r[0]<0)r=r.map(x=>-x);
+  const angle=2*Math.atan2(dot(r.slice(1),n),r[0]),v=rotation(multiply(r,[Math.cos(angle/2),...n.map(x=>-x*Math.sin(angle/2))]));
+  const R=this.right,U=this.up,rr=dot(R,R),uu=dot(U,U),ru=dot(R,U),d=rr*uu-ru*ru;
+  return [angle*deg,dot(v,across)*deg,dot(v,cross(n,across))*deg,(dot(v,R)*uu-dot(v,U)*ru)/d,(dot(v,U)*rr-dot(v,R)*ru)/d];
+ }
 }

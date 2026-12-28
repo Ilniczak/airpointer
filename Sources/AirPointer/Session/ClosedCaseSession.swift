@@ -113,6 +113,12 @@ func loadClosedCaseCalibration(from url:URL,grip:URL,target:URL,
         DispatchQueue.main.async{completion(hash,calibration,edges)}
     }
 }
+// The desk axes saved for these AirPods, if any. The file is small, so it's read where it's needed.
+func loadClosedCaseDesk(from url:URL,hash:String?)->[String:Any]?{
+    guard let hash,let data=try? Data(contentsOf:url),let value=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],
+          value["target_sha256"] as? String==hash else{return nil}
+    return value
+}
 func saveClosedCaseJSON(_ value:[String:Any],to url:URL,onError:((String)->Void)?=nil){
     DispatchQueue.global(qos:.utility).async{
         do{
@@ -193,7 +199,7 @@ final class ClosedCaseMotion {
         for(const row of rawRows)rawFusion.feed(row);
         ({ready:rawFusion.ready,generation:rawFusion.generation,measured:rawFusion.measured,
           gyro:rawFusion.last[12] || {},accel:rawFusion.last[11] || {},g:rawFusion.accel&&rawFusion.accel.vector,
-          point:rawGrip.point(rawFusion.q),q:rawFusion.q,edges:rawGrip.edges!==null})
+          point:rawGrip.point(rawFusion.q),twist:rawGrip.twist(rawFusion.q),q:rawFusion.q,edges:rawGrip.edges!==null,bias:rawFusion.bias})
         """)?.toDictionary() as? [String:Any]
     }
 }
@@ -214,6 +220,21 @@ func runClosedCaseStageChecks()throws {
     }
     guard !ClosedCaseSessionLaunch().pointsWhenReady(setupVisible:true),ClosedCaseSessionLaunch(fromNotch:true).pointsWhenReady(setupVisible:true) else{
         throw LessonError.message("Sessions started during setup must not auto-point; notch starts should.")
+    }
+    // A switch between desk and air on a connected session starts pointing once the case is ready, with no step to cancel.
+    typealias S=ClosedCaseSession
+    guard S.startsWhenReady(asked:false,pointsWhenReady:true,switchedModes:false),S.startsWhenReady(asked:false,pointsWhenReady:false,switchedModes:true),
+          S.startsWhenReady(asked:true,pointsWhenReady:false,switchedModes:false),!S.startsWhenReady(asked:false,pointsWhenReady:false,switchedModes:false) else{
+        throw LessonError.message("Pointing should start once the case is ready after a resume, a pointing start or a switch between desk and air, and only then.")
+    }
+    for stage in [ClosedCaseStage.settling,.holding] where !S.showsReady(stage,switchedModes:true) || S.showsReady(stage,switchedModes:false){
+        throw LessonError.message("Stage \(stage) after a switch between desk and air should show the case ready, not a step to cancel.")
+    }
+    guard !S.showsReady(.calibrating,switchedModes:true),!S.showsReady(.ready,switchedModes:true) else{
+        throw LessonError.message("Only the turn and hold steps should show the case ready after a switch.")
+    }
+    guard TapTestRun.reason("not still on the desk")=="the case wasn’t still" else{
+        throw LessonError.message("The Tap Test should file a desk tap on a moving case under “the case wasn’t still”.")
     }
 }
 
@@ -464,14 +485,14 @@ extension ClosedCaseStage{
 final class ClosedCaseSession: NSObject {
     var onUpdate:((ClosedCaseSession)->Void)?
     var onPoint:((CGPoint)->Void)?
-    // While set, the tap test counts taps instead of them clicking.
+    // While set, the tap test counts taps instead of them clicking. It doesn't scroll, so the taps are all it measures.
     enum TapOutcome{case click,rejected(String)}
-    var tapTest:((TapOutcome)->Void)?
+    var tapTest:((TapOutcome)->Void)?{didSet{if tapTest != nil{endScroll("tap test")}}}
     // While learning, taps teach the direction instead of clicking.
     private var tapLearner:ClosedCaseTapLearner?,onTapLearning:((ClosedCaseTapLearner.Event)->Void)?
-    func learnTaps(_ handler:@escaping(ClosedCaseTapLearner.Event)->Void){tapLearner=ClosedCaseTapLearner();onTapLearning=handler}
+    func learnTaps(_ handler:@escaping(ClosedCaseTapLearner.Event)->Void){endScroll("teaching taps");tapLearner=ClosedCaseTapLearner();onTapLearning=handler}
     func stopLearningTaps(){tapLearner=nil;onTapLearning=nil}
-    var tapDirection:[Double]?{didSet{tapDetector.direction=tapDirection.flatMap{$0.count==3 ? SIMD3($0[0],$0[1],$0[2]):nil} ?? ClosedCaseTapDetector.tapDirection}}
+    var tapDirection:[Double]?{didSet{applyTapDirection()}}
     var onEnded:((String?)->Void)?
     var opensLidFirst=false
     private(set) var lostContact=false
@@ -485,9 +506,11 @@ final class ClosedCaseSession: NSObject {
         if !confirmed{return ready ? .closeLid:.connecting}
         // A first offset needs stillness, so the case is set down before it's turned.
         if motion?.needsFirstOffset==true{return .holding}
-        guard held,turned else{return .settling}
+        // On a desk the case isn't turned upright or aimed at dots: it's ready once the sensor's offset is known.
+        guard held else{return deskMode ? .holding:.settling}
+        guard turned || deskMode else{return .settling}
         guard motion?.fusionReady==true else{return .holding}
-        if !calibrated{return .calibrating}
+        if !calibrated{return deskMode ? .holding:.calibrating}
         return enabled ? .pointing:.ready
     }
     // How far the first measure of the sensor has got: it fills while the case stays still and empties if it moves.
@@ -499,8 +522,8 @@ final class ClosedCaseSession: NSObject {
         case .openLid:return .closedCase(.openLid)
         case .connecting:return .connecting
         case .closeLid:return .closedCase(.closeLid)
-        case .settling:return .closedCase(.turnUpright)
-        case .holding:return .closedCase(.holdStill)
+        case .settling:return Self.showsReady(stage,switchedModes:switchedModes) ? .ready:.closedCase(.turnUpright)
+        case .holding:return Self.showsReady(stage,switchedModes:switchedModes) ? .ready:.closedCase(.holdStill)
         case .calibrating:return .closedCase(centerOnly ? .recenter:.calibrate)
         case .ready:return hasPointed ? .paused(pauseReason):.ready
         case .pointing:return .running
@@ -514,13 +537,30 @@ final class ClosedCaseSession: NSObject {
     private var helper:Process?, bootstrap:Process?, log:FileHandle?, stream:FileHandle?
     private var capture:URL?, pending=Data(), timer:Timer?, motion:ClosedCaseMotion?
     private var connected=false, confirmed=false, ready=false, stopping=false, held=false
-    private var enabled=false{didSet{if enabled != oldValue{CursorSize.shared.pointingChanged(enabled)}}}
+    private var enabled=false{didSet{if enabled != oldValue{CursorSize.shared.pointingChanged(enabled);if enabled{deskEnabledAt=ProcessInfo.processInfo.systemUptime}}}}
     private var generation=0, lastStatus=0.0, lastHost=0.0, pressedAt=0.0, loggedReady=false
     private var smooth=CGPoint(x:0.5,y:0.5), feedError:String?
     private var pointerFilter=ClosedCasePointerFilter()
     private var readStats=(count:0,total:0.0,longest:0.0,since:0.0)
     private var tapDetector=ClosedCaseTapDetector(),recentPoints:[(t:Double,point:CGPoint)]=[],tapHold:CGPoint?
     private var lastClick:(uptime:Double,position:CGPoint,count:Int64)?
+    // Twist to scroll: the detector, the point held while it scrolls, points due but not yet posted, and the sensor time now.
+    // With it or flicks on, each click waits for the click check, and taps just after a scroll don't click.
+    private var scroll=ClosedCaseScroll(),scrollHold:CGPoint?,scrollCarry=0.0,scrollTick=0.0,scrollPosted=0.0,scrolled=(since:0.0,points:0.0)
+    private var clickCheck=ClosedCaseClickCheck(),tapsQuietUntil = -Double.infinity,sensorNow=0.0
+    // Flicks: two quick flicks the same way run that way's shortcut.
+    private var flick=ClosedCaseFlick()
+    // Desk mode (ClosedCaseDesk): the case lies flat and slides like a mouse. Its scroll's points due, where the pointer was
+    // lately for a tap's click, the saved axes, whether the orientation code had its offset at the last read, and when the
+    // desk last asked for the slide that teaches it forward.
+    private var desk=ClosedCaseDesk(),deskScrollCarry=0.0,deskScrollTick=0.0,deskTrail:[(t:Double,point:CGPoint)]=[]
+    private var cachedDesk:[String:Any]?,deskFusionReady=false,deskPromptAt = -Double.infinity,deskEnabledAt=0.0
+    private var deskTapAt:Double?,deltaCarry=CGVector.zero
+    // A desk tap needs deskTapRest of lying still before it, or deskRepeatRest within deskRepeatWithin of the last one. The desk
+    // asks again every deskPromptEvery, and only asks to be laid flat after deskLayAfter of pointing.
+    static let deskTapRest=0.12,deskRepeatRest=0.03,deskRepeatWithin=0.6,deskPromptEvery=4.0,deskLayAfter=1.5
+    // Says what desk mode needs from the person, as a short line and a symbol.
+    var onDeskPrompt:((String,String?)->Void)?
     private var closedAt=0.0,startedAt=0.0,helperStartedAt=0.0,stoppedAt=0.0,busyRetries=0
     private var activity:NSObjectProtocol?
     private var savedMeasure=0,lastCalibrationSave=0.0
@@ -537,7 +577,21 @@ final class ClosedCaseSession: NSObject {
     private var lidWatcher:ClosedCaseLidWatcher?,lidTimeout:Timer?
     private let bluetooth=ClosedCaseBluetoothAccess()
     private var resumeAfterDrop=false
-    var speed=1.0,clickSound=true
+    // A switch between desk and air on a connected session: the case gets ready again without a step to cancel, so Start,
+    // fn ⌃ and the menu-bar switch never end the connection, and pointing starts by itself once it's ready, as when it
+    // connected, so the desk's prompts guide the first slide.
+    private(set) var switchedModes=false
+    // Pointing starts by itself once the case is ready when the person asked for it (a resume, or a drop while pointing),
+    // when the session was started to point, or after a switch between desk and air.
+    static func startsWhenReady(asked:Bool,pointsWhenReady:Bool,switchedModes:Bool)->Bool{asked || pointsWhenReady || switchedModes}
+    // After a switch, the steps the case goes through show it ready, with what to do, rather than a connection step.
+    static func showsReady(_ stage:ClosedCaseStage,switchedModes:Bool)->Bool{switchedModes && (stage == .settling || stage == .holding)}
+    var speed=1.0,clickSound=true,clockwiseScrollsDown=true
+    var scrolls=true{didSet{if !scrolls{endScroll("off in Settings")}}}
+    var flicks=true{didSet{if !flicks{flick=ClosedCaseFlick()}}}
+    // Desk mode, whether lifting the front scrolls toward the top of the page, and whether tipping the case switches spaces.
+    var deskMode=false{didSet{if deskMode != oldValue{deskModeChanged()}}}
+    var deskFrontScrollsUp=true,deskSpaces=true
     var pointsWhenReady=false,usesNotch=false
     var centersItself:Bool{pointsWhenReady && centerOnly}
     var preparingConnection:Bool{preparing && lidWatcher==nil}
@@ -547,6 +601,9 @@ final class ClosedCaseSession: NSObject {
     }
     private var gripURL:URL{
         airPointerDataFolder.appendingPathComponent("closed-case-grip.json")
+    }
+    private var deskURL:URL{
+        airPointerDataFolder.appendingPathComponent("closed-case-desk.json")
     }
     private var target:URL{ClosedCaseAirPods.targetURL}
 
@@ -575,10 +632,10 @@ final class ClosedCaseSession: NSObject {
         return true
     }
     private func finishCalibration(resume:Bool){
-        calibrated=true;hasPointed=false;smooth=CGPoint(x:0.5,y:0.5);pointerFilter=ClosedCasePointerFilter();setAim(smooth)
+        calibrated=true;hasPointed=false;smooth=CGPoint(x:0.5,y:0.5);pointerFilter=ClosedCasePointerFilter();setAim(smooth);recentered()
         step("pointing")
         readStatus()
-        if resume || pointsWhenReady{resumeAfterDrop=false;toggleCursor()}
+        if Self.startsWhenReady(asked:resume || resumeAfterDrop,pointsWhenReady:pointsWhenReady,switchedModes:switchedModes){resumeAfterDrop=false;toggleCursor()}
     }
     private func centerHere(_ q:[Double]){
         guard let motion else{return}
@@ -589,9 +646,33 @@ final class ClosedCaseSession: NSObject {
     }
     func beginSession(){changed();if !isActive{start()}}
     func resumeCursor(){toggleCursor()}
-    func recenter(){if calibrated && inputReady{let resume=enabled;setPose();if resume{toggleCursor()}}else{changed()}}
-    func recalibrate(){pause();hasPointed=false;calibrated=false;motion?.resetGrip();changed()}
-    func pause(_ reason:String="Paused"){pauseReason=reason;enabled=false;resumeAfterDrop=false;changed()}
+    // Start pressed while the case gets ready after a switch between desk and air: pointing starts once it is, as after a drop.
+    func resumeWhenReady(){resumeAfterDrop=true;changed()}
+    // A desk has no center. Recalibrating it forgets forward, and the next slide away from the person teaches it again.
+    func recenter(){if deskMode{changed();return};if calibrated && inputReady{let resume=enabled;setPose();if resume{toggleCursor()}}else{changed()}}
+    func recalibrate(){
+        if deskMode{
+            cachedDesk=nil;try? FileManager.default.removeItem(at:deskURL)
+            desk.forgetForward();deskPromptAt = -Double.infinity;promptDesk();changed();return
+        }
+        pause();hasPointed=false;calibrated=false;motion?.resetGrip();recentered();changed()
+    }
+    func pause(_ reason:String="Paused"){pauseReason=reason;enabled=false;resumeAfterDrop=false;endScroll("paused");clickCheck.reset();changed()}
+    // Twists are measured from the center, so a new one starts the scroll's sense of how the case sits over.
+    private func recentered(){endScroll("recentered");scroll=ClosedCaseScroll();clickCheck.reset();flick=ClosedCaseFlick();desk=makeDesk();deskTrail=[];deskFusionReady=false}
+    // Stops a scroll at once; the pointer follows the aim again.
+    private func endScroll(_ why:String){for event in scroll.stop(why){scrollEvent(event)}}
+    private func scrollEvent(_ event:ClosedCaseScroll.Event){
+        switch event{
+        case .began(let at):
+            // The twist's jolts mustn't start a run of taps or pair a later tap into a double click.
+            scrollHold=at;scrollCarry=0;lastClick=nil;scrolled=(ProcessInfo.processInfo.systemUptime,0)
+            for event in tapDetector.reset() where event == .release{tapHold=nil}
+        case .ended(let why):
+            try? log?.write(contentsOf:Data(String(format:"scroll: ended, %@, after %.1f s and %.0f points\n",why,ProcessInfo.processInfo.systemUptime-scrolled.since,scrolled.points).utf8))
+            scrollHold=nil;scrollCarry=0;lastClick=nil;tapsQuietUntil=sensorNow+0.25
+        }
+    }
     func disconnect(then done:(()->Void)?=nil){
         if let done{if isActive{afterEnd.append(done)}else{done();return}}
         userEnded=true;stop()
@@ -609,7 +690,7 @@ final class ClosedCaseSession: NSObject {
         }
         if let savedGrip=cachedGrip{motion?.loadGrip(savedGrip)}
         calibrated=false;generation=0;lastHost=0;pending=Data();smooth=CGPoint(x:0.5,y:0.5)
-        pointerFilter=ClosedCasePointerFilter()
+        pointerFilter=ClosedCasePointerFilter();recentered()
         setAim(smooth);feedError=nil;savedMeasure=0
     }
     private func saveCalibration(){
@@ -633,7 +714,7 @@ final class ClosedCaseSession: NSObject {
             turned=false;uprightSince=nil;settle=nil
             closedGravity=motion?.accelVector
             heldGravity=motion?.gripGravity
-            pointerFilter=ClosedCasePointerFilter()
+            pointerFilter=ClosedCasePointerFilter();recentered()
         }catch{fail(error.localizedDescription)}
     }
     private func start(){
@@ -657,7 +738,7 @@ final class ClosedCaseSession: NSObject {
                 AudioOutputGuard.shared.sessionStarted(target:pair.address)
                 loadClosedCaseCalibration(from:self.calibrationURL,grip:self.gripURL,target:self.target){[weak self] hash,saved,grip in
                     guard let self,self.preparing,self.preparation==token else{return}
-                    self.targetHash=hash;self.cachedCalibration=saved;self.cachedGrip=grip
+                    self.targetHash=hash;self.cachedCalibration=saved;self.cachedGrip=grip;self.cachedDesk=loadClosedCaseDesk(from:self.deskURL,hash:hash)
                     if pair.connected && !self.opensLidFirst{self.preparing=false;self.launch()}else{self.waitForLid(pair,token:token)}
                 }
             }
@@ -681,7 +762,7 @@ final class ClosedCaseSession: NSObject {
             finished("AirPods connection setup is missing from this build.");return
         }
         do{
-            try resetFusion();confirmed=false;connected=false;ready=false;stopping=false;closedAt=0;stoppedAt=0;userEnded=false;hasPointed=false;pause()
+            try resetFusion();confirmed=false;connected=false;ready=false;stopping=false;closedAt=0;stoppedAt=0;userEnded=false;hasPointed=false;switchedModes=false;pause()
             startedAt=ProcessInfo.processInfo.systemUptime
             if let activity{ProcessInfo.processInfo.endActivity(activity)}
             activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep,.latencyCritical],reason:"Receive AirPods pointer motion")
@@ -759,7 +840,10 @@ final class ClosedCaseSession: NSObject {
         }
         if stopping && stoppedAt>0 && now-stoppedAt>3{if !signalled{signalled=true;helper?.terminate()};return}
         if now-lastStatus>0.2{lastStatus=now;readStatus()}
-        if !stopping && helper?.isRunning == true{readMotion()}
+        if !stopping && helper?.isRunning == true{
+            readMotion();postScroll();postDeskScroll()
+            if deskMode,enabled,desk.learning || !desk.ready && now-deskEnabledAt>=Self.deskLayAfter,now-deskPromptAt>=Self.deskPromptEvery{promptDesk()}
+        }
         if enabled && closedCaseShouldPause(motionAge:now-lastHost){
             pause("Lost the case’s motion. Pointing resumes when it’s back.");resumeAfterDrop=true
         }
@@ -815,6 +899,28 @@ final class ClosedCaseSession: NSObject {
             }
             guard !rows.isEmpty else{return}
             defer{noteRead(from:readAt)}
+            // On a desk the slide is read first, so a tap in this read can hold the pointer where it was. Only while pointing: a
+            // slide while paused teaches nothing, and pointing starts again from the case lying still.
+            // The desk setup reads every slide while its window is open; pointing is paused meanwhile.
+            if deskSetup != nil{
+                if deskMode,confirmed,held,deskFusionReady{
+                    deskSetup!.bias=desk.bias;_=deskSetup!.feed(rows)
+                    for note in deskSetup!.notes{try? log?.write(contentsOf:Data("desk setup: \(note)\n".utf8))}
+                    deskSetup!.notes=[]
+                }
+                // Once a second, where it has got, or why it isn't being fed.
+                if readAt-deskSetupLogged>=1{
+                    deskSetupLogged=readAt
+                    let fed=deskMode && confirmed && held && deskFusionReady
+                    let line=fed ? deskSetup!.status:"waiting: desk mode \(deskMode), confirmed \(confirmed), held \(held), offset known \(deskFusionReady)"
+                    try? log?.write(contentsOf:Data("desk setup: \(line), bias \(desk.bias)\n".utf8))
+                }
+            }
+            if deskMode,enabled,confirmed,held,deskFusionReady{
+                for event in desk.feed(rows){deskEvent(event)}
+                for note in desk.notes{try? log?.write(contentsOf:Data("desk: \(note)\n".utf8))}
+                desk.notes=[]
+            }
             let tapEvents=tapLearner==nil && enabled && calibrated ? tapDetector.feed(rows):tapDetector.reset()
             for event in tapLearner?.feed(rows) ?? []{
                 if case .tap=event,clickSound{TapClickSound.shared.play()}
@@ -829,17 +935,33 @@ final class ClosedCaseSession: NSObject {
                 switch event {
                 case .release:tapHold=nil
                 case .tap(let since,let jolt,let repeated):
-                    let at=recentPoints.last{$0.t<since}?.point ?? smooth;tapHold=at
-                    if enabled{
-                        let decided=ProcessInfo.processInfo.systemUptime
-                        if let tapTest{tapTest(.click)}else{postClick(at)}
-                        let clicked=ProcessInfo.processInfo.systemUptime
-                        if clickSound{TapClickSound.shared.play()}
-                        let sounded=ProcessInfo.processInfo.systemUptime
-                        try? log?.write(contentsOf:Data(String(format:"tap: click at %.2f, jolt %.2f g, %.0f ms after it began%@, %.0f ms after arrival, %.1f ms reading, %.1f ms posting, %.1f ms sound\n",since,jolt,1e3*((rows.last?[2] ?? 0)*1e-6-since),repeated ? ", repeat":"",1e3*(decided-(rows.last?[3] ?? decided)),1e3*(decided-readAt),1e3*(clicked-decided),1e3*(sounded-clicked)).utf8))
+                    if deskMode{deskTap(since:since,jolt:jolt,repeated:repeated,rows:rows,readAt:readAt);continue}
+                    // A tap while scrolling stops it instead of clicking, and the pointer stays put through the tap's wobble.
+                    if scroll.scrolling{
+                        tapHold=scrollHold;endScroll("tap")
+                        tapTest?(.rejected("stopped a scroll"));continue
+                    }
+                    // Turning back from a scroll can jolt the case like a tap.
+                    if since<tapsQuietUntil{
+                        try? log?.write(contentsOf:Data(String(format:"tap: ignored at %.2f, just after scrolling\n",since).utf8))
+                        tapTest?(.rejected("just after scrolling"));continue
+                    }
+                    let at=recentPoints.last{$0.t<since}?.point ?? smooth
+                    // Checked before it clicks while a twist could scroll or a flick could start: either jolts like a tap.
+                    if enabled && (scrolls || flicks){
+                        // An earlier tap still waiting is decided first, so its pointer hold doesn't outlive this one's.
+                        for decision in clickCheck.tap(.init(point:at,since:since,jolt:jolt,repeated:repeated),latest:(rows.map{$0[2]}.max() ?? 0)*1e-6){
+                            checked(decision,rows:rows,readAt:readAt)
+                        }
+                        tapHold=at
+                    }else{
+                        tapHold=at
+                        if enabled{click(at,since:since,jolt:jolt,repeated:repeated,rows:rows,readAt:readAt)}
                     }
                 }
             }
+            // Ahead of the orientation code too: the slide moves the pointer as soon as it's read.
+            if deskMode{postDeskMove(at:(rows.map{$0[2]}.max() ?? 0)*1e-6)}
             guard let result=motion.feed(rows),
                   let gyro=result["gyro"] as? [String:Any],let accel=result["accel"] as? [String:Any],
                   let host=gyro["host"] as? Double,let stamp=gyro["stamp"] as? Double,
@@ -862,10 +984,17 @@ final class ClosedCaseSession: NSObject {
                 motion.resetGrip(keepingEdges:true)
                 generation=nextGeneration;calibrated=false;pause();resumeAfterDrop=resume
                 smooth=CGPoint(x:0.5,y:0.5);setAim(smooth)
-                pointerFilter=ClosedCasePointerFilter();recentPoints=[];tapHold=nil;settle=nil
+                pointerFilter=ClosedCasePointerFilter();recentPoints=[];tapHold=nil;settle=nil;recentered()
             }
             guard host>lastHost,abs(host-accelHost)<0.25 else{return}
-            lastHost=host
+            lastHost=host;sensorNow=stamp*1e-6
+            // On a desk the orientation code only keeps the gyroscope's offset; aiming, twist to scroll and flicks are off.
+            if deskMode{
+                deskFusionReady=result["ready"] as? Bool==true
+                if let bias=result["bias"] as? [Double],bias.count==3,bias.allSatisfy(\.isFinite){desk.bias=SIMD3(bias[0],bias[1],bias[2])}
+                if !calibrated,confirmed,held,deskFusionReady{finishDesk()}
+                return
+            }
             if !calibrated,confirmed,held,turned,result["ready"] as? Bool==true,let q=result["q"] as? [Double],q.count==4 {
                 onFrame?(MotionFrame(t:host,pose:Pose(w:q[0],x:q[1],y:q[2],z:q[3])))
             }
@@ -877,8 +1006,27 @@ final class ClosedCaseSession: NSObject {
                 }else{settle=(stamp,q)}
             }
             guard calibrated,let point=result["point"] as? [Double],point.count==2,point.allSatisfy(\.isFinite) else{return}
+            if let twist=(result["twist"] as? [Double]).flatMap({$0.count==5 && $0.allSatisfy(\.isFinite) ? $0:nil}){
+                // The aim is watched only while a flick could start.
+                for decision in clickCheck.twist(twist[0],aim:flicks ? SIMD2(twist[1],twist[2]):nil,at:sensorNow){checked(decision,rows:rows,readAt:readAt)}
+                // A scroll starts only with no tap being held or checked, and once going, only stopping ends it.
+                let allowed=enabled && scrolls && tapLearner==nil && tapTest==nil && (scroll.scrolling || tapHold==nil && !clickCheck.waiting)
+                let onScreen=abs(twist[3]*speed)<=1.1 && abs(twist[4]*speed)<=1.1
+                for event in scroll.feed(at:sensorNow,twist:twist[0],aim:SIMD2(twist[1],twist[2]),onScreen:onScreen,point:smooth,allowed:allowed){scrollEvent(event)}
+                if scrolls{for note in scroll.notes{try? log?.write(contentsOf:Data("scroll: \(note)\n".utf8))}}
+                scroll.notes=[]
+                // Not while scrolling, or while a tap is being learned or tested.
+                let flicking=enabled && flicks && tapLearner==nil && tapTest==nil && !scroll.scrolling
+                let way=flick.feed(at:sensorNow,twist:twist[0],aim:SIMD2(twist[1],twist[2]),allowed:flicking)
+                if flicks{for note in flick.notes{try? log?.write(contentsOf:Data("flick: \(note)\n".utf8))}}
+                flick.notes=[]
+                if let way{
+                    let done=FlickShortcut.run(way){[weak self] moved in try? self?.log?.write(contentsOf:Data("flick: \(moved)\n".utf8))}
+                    try? log?.write(contentsOf:Data("flick: \(done)\n".utf8))
+                }
+            }else{for decision in clickCheck.flush(){checked(decision,rows:rows,readAt:readAt)}}
             let x=0.5+(point[0]-0.5)*speed,y=0.5+(point[1]-0.5)*speed
-            if let tapHold{smooth=tapHold}else{
+            if let hold=scrollHold ?? tapHold{smooth=hold}else{
                 smooth=pointerFilter.feed(CGPoint(x:min(1,max(0,x)),y:min(1,max(0,y))),at:stamp*1e-6)
                 recentPoints.append((stamp*1e-6,smooth));while let first=recentPoints.first,stamp*1e-6-first.t>0.5{recentPoints.removeFirst()}
             }
@@ -903,16 +1051,17 @@ final class ClosedCaseSession: NSObject {
         pause()
         _=motion.run("rawGrip.center=[...rawFusion.q]")
         if motion.lastException != nil{feedError=nil;return}
-        smooth=CGPoint(x:0.5,y:0.5);pointerFilter=ClosedCasePointerFilter();setAim(smooth);readStatus()
+        smooth=CGPoint(x:0.5,y:0.5);pointerFilter=ClosedCasePointerFilter();setAim(smooth);recentered();readStatus()
         saveCalibration()
     }
     private func toggleCursor(){
         if enabled{pause();return}
-        guard calibrated,connected,ProcessInfo.processInfo.systemUptime-lastHost<0.25 else{return}
+        // The desk setup holds the pointer until it's done or cancelled.
+        guard calibrated,connected,deskSetup==nil,ProcessInfo.processInfo.systemUptime-lastHost<0.25 else{return}
         guard AXIsProcessTrusted() else{
             AccessibilityGuide.shared.open();return
         }
-        enabled=true;hasPointed=true;resumeAfterDrop=false;if clickSound{TapClickSound.shared.start()}
+        enabled=true;hasPointed=true;resumeAfterDrop=false;switchedModes=false;if clickSound{TapClickSound.shared.start()}
         changed()
     }
     private func pointerBounds()->CGRect?{
@@ -927,12 +1076,221 @@ final class ClosedCaseSession: NSObject {
     }
     private func postClick(_ point:CGPoint){
         guard let bounds=pointerBounds() else{pause();return}
-        let position=screenPoint(point,bounds:bounds),now=ProcessInfo.processInfo.systemUptime
+        postClick(at:screenPoint(point,bounds:bounds))
+    }
+    // A click at a place on the screens, in display coordinates.
+    private func postClick(at position:CGPoint){
+        let now=ProcessInfo.processInfo.systemUptime
         let count=lastClick.map{now-$0.uptime<NSEvent.doubleClickInterval && hypot($0.position.x-position.x,$0.position.y-position.y)<8 ? $0.count+1:1} ?? 1
         guard let down=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:position,mouseButton:.left),
               let up=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:position,mouseButton:.left) else{return}
         down.setIntegerValueField(.mouseEventClickState,value:count);up.setIntegerValueField(.mouseEventClickState,value:count)
         down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap);lastClick=(now,position,count)
+    }
+    // A tap's click (or its count in the tap test) with its sound, and how long it took, for the session log.
+    // The point is on the pointer's screen, from 0 to 1, or with onScreen in display coordinates.
+    private func click(_ point:CGPoint,onScreen:Bool=false,since:Double,jolt:Double,repeated:Bool,rows:[[Double]],readAt:Double,note:String=""){
+        let decided=ProcessInfo.processInfo.systemUptime
+        if let tapTest{tapTest(.click)}else if onScreen{postClick(at:point)}else{postClick(point)}
+        let clicked=ProcessInfo.processInfo.systemUptime
+        if clickSound{TapClickSound.shared.play()}
+        let sounded=ProcessInfo.processInfo.systemUptime
+        try? log?.write(contentsOf:Data(String(format:"tap: click at %.2f, jolt %.2f g, %.0f ms after it began%@%@, %.0f ms after arrival, %.1f ms reading, %.1f ms posting, %.1f ms sound\n",since,jolt,1e3*((rows.last?[2] ?? 0)*1e-6-since),repeated ? ", repeat":"",note,1e3*(decided-(rows.last?[3] ?? decided)),1e3*(decided-readAt),1e3*(clicked-decided),1e3*(sounded-clicked)).utf8))
+    }
+    // The click check's answer for a tap that waited: click where the pointer was, or let the pointer go.
+    private func checked(_ decision:ClosedCaseClickCheck.Decision,rows:[[Double]],readAt:Double){
+        switch decision{
+        case .click(let tap,let turned):
+            guard enabled else{return}
+            click(tap.point,since:tap.since,jolt:tap.jolt,repeated:tap.repeated,rows:rows,readAt:readAt,note:String(format:", the case turned %.1f°",turned))
+        case .drop(let tap,let turned):
+            tapHold=nil
+            try? log?.write(contentsOf:Data(String(format:"tap: dropped at %.2f, jolt %.2f g, the case turned %.1f°: a twist, not a tap\n",tap.since,tap.jolt,turned).utf8))
+            tapTest?(.rejected("the case turned"))
+        case .aimed(let tap,let moved):
+            tapHold=nil
+            try? log?.write(contentsOf:Data(String(format:"tap: dropped at %.2f, jolt %.2f g, the aim moved %.1f°: a flick, not a tap\n",tap.since,tap.jolt,moved).utf8))
+            tapTest?(.rejected("the aim moved"))
+        }
+    }
+    // Posts the points scrolled since the last tick at the held point, at most every 8 ms. Stale motion scrolls nothing,
+    // and the speed then builds up again. Positive wheel1 scrolls toward the top of the page.
+    private func postScroll(){
+        let now=ProcessInfo.processInfo.systemUptime,dt=min(0.05,max(0,now-scrollTick));scrollTick=now
+        guard enabled,let scrollHold else{scrollCarry=0;return}
+        guard now-lastHost<0.1 else{scroll.stall();scrollCarry=0;return}
+        // Each event carries the modifier keys held, and a shortcut's keys go down before it fires: with ⌃ it would zoom.
+        guard CGEventSource.flagsState(.combinedSessionState).isDisjoint(with:[.maskControl,.maskAlternate,.maskCommand,.maskShift]) else{scrollCarry=0;return}
+        scrollCarry+=scroll.velocity*dt*(clockwiseScrollsDown ? 1:-1)
+        let points=max(-200,min(200,scrollCarry.rounded(.towardZero)))
+        guard points != 0,now-scrollPosted>=0.008 else{return}
+        guard let bounds=pointerBounds(),
+              let event=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(points),wheel2:0,wheel3:0) else{pause();return}
+        // Continuous, like a trackpad, so apps move by exactly these points, with no momentum after.
+        event.setIntegerValueField(.scrollWheelEventIsContinuous,value:1)
+        event.location=screenPoint(scrollHold,bounds:bounds)
+        event.post(tap:.cghidEventTap)
+        scrollCarry-=points;scrollPosted=now;scrolled.points+=abs(points)
+    }
+    // MARK: Desk mode
+
+    // Between the air and the desk, pointing pauses and starts over. The desk is ready at once and moves the pointer once the
+    // case lies flat; the air needs the case turned up from where it lies, as when the lid closes, so a case lying on the desk
+    // isn't taken for where the hand aims. On a connected session pointing starts again once the case is ready.
+    private func deskModeChanged(){
+        if confirmed{switchedModes=true}
+        if !deskMode{deskSetup=nil}
+        pause();calibrated=false;motion?.resetGrip(keepingEdges:true);recentered();applyTapDirection()
+        if !deskMode{turned=false;uprightSince=nil;settle=nil;closedGravity=motion?.accelVector;heldGravity=nil}
+        try? log?.write(contentsOf:Data("desk: \(deskMode ? "on: lay the case flat on the desk":"off: turn the case up to point")\n".utf8))
+        changed()
+    }
+    // Ready on the desk once the sensor's offset is known: nothing waits on how the case lies, so no step offers Cancel.
+    private func finishDesk(){
+        calibrated=true;hasPointed=false;deskTrail=[];step("desk ready");readStatus()
+        if deskSetup==nil,Self.startsWhenReady(asked:resumeAfterDrop,pointsWhenReady:pointsWhenReady,switchedModes:switchedModes){resumeAfterDrop=false;toggleCursor()}
+    }
+    // The way a tap pushes the sensor: down into the desk in desk mode, else the hand's, as learned in setup or the usual.
+    private func applyTapDirection(){
+        if deskMode,let flat=desk.flat{tapDetector.direction = -flat;return}
+        tapDetector.direction=tapDirection.flatMap{$0.count==3 ? SIMD3($0[0],$0[1],$0[2]):nil} ?? ClosedCaseTapDetector.tapDirection
+    }
+    private func makeDesk()->ClosedCaseDesk{
+        func vector(_ value:Any?)->SIMD3<Double>?{(value as? [Double]).flatMap{$0.count==3 && $0.allSatisfy(\.isFinite) ? SIMD3($0[0],$0[1],$0[2]):nil}}
+        // Turning the case right turns the sensor one way or the other about the way gravity reads; the saved grip says which.
+        var handedness=1.0
+        if let right=vector(cachedGrip?["right"]),let gravity=vector(cachedGrip?["gravity"]){
+            let along=(right*gravity).sum()/max(((right*right).sum()*(gravity*gravity).sum()).squareRoot(),1e-12)
+            if abs(along)>=0.5{handedness=along<0 ? -1:1}
+        }
+        // The desk setup measures it, which the saved desk keeps.
+        if let saved=cachedDesk?["handedness"] as? Double,saved != 0{handedness=saved<0 ? -1:1}
+        var made=ClosedCaseDesk(flat:vector(cachedDesk?["flat"]),forward:vector(cachedDesk?["forward"]),handedness:handedness)
+        made.bias=desk.bias
+        return made
+    }
+    // The desk setup: measures the desk, then forward and right from guided slides, with pointing paused until it's done.
+    private(set) var deskSetup:ClosedCaseDeskSetup?
+    private var deskSetupLogged=0.0
+    var deskSetupReady:Bool{deskMode && confirmed && held && deskFusionReady}
+    var deskSetUp:Bool{cachedDesk?["set_up"] as? Bool==true}
+    func beginDeskSetup(){
+        guard deskMode else{return}
+        pause("Setting up the desk");var setup=ClosedCaseDeskSetup();setup.bias=desk.bias;deskSetup=setup
+        try? log?.write(contentsOf:Data("desk setup: started\n".utf8));changed()
+    }
+    func cancelDeskSetup(){
+        guard deskSetup != nil else{return}
+        deskSetup=nil;try? log?.write(contentsOf:Data("desk setup: cancelled\n".utf8));changed()
+    }
+    // Keeps what the setup found and starts pointing with it.
+    func finishDeskSetup(){
+        guard var value=deskSetup?.saved else{return}
+        deskSetup=nil
+        value["updated_unix"]=Date().timeIntervalSince1970
+        if let targetHash{
+            value["target_sha256"]=targetHash
+            saveClosedCaseJSON(value,to:deskURL){[weak self] message in try? self?.log?.write(contentsOf:Data((message+"\n").utf8))}
+        }
+        cachedDesk=value;desk=makeDesk();deskTrail=[];deskPromptAt=ProcessInfo.processInfo.systemUptime
+        try? log?.write(contentsOf:Data("desk setup: finished, handedness \(desk.handedness)\n".utf8))
+        if calibrated{if !enabled{toggleCursor()}}else{resumeAfterDrop=true}
+        changed()
+    }
+    private func saveDesk(){
+        guard let targetHash,var saved=desk.saved else{return}
+        saved["target_sha256"]=targetHash;saved["updated_unix"]=Date().timeIntervalSince1970
+        cachedDesk=saved;saveClosedCaseJSON(saved,to:deskURL){[weak self] message in try? self?.log?.write(contentsOf:Data((message+"\n").utf8))}
+    }
+    private func deskEvent(_ event:ClosedCaseDesk.Event){
+        switch event{
+        case .laid:
+            step("desk laid");applyTapDirection()
+            if desk.learning{promptDesk()}
+        case .learned:
+            saveDesk();deskPromptAt=ProcessInfo.processInfo.systemUptime;onDeskPrompt?("Ready — slide it like a mouse","computermouse")
+        case .refused:
+            promptDesk()
+        case .scrollBegan:
+            deskScrollCarry=0;lastClick=nil;scrolled=(ProcessInfo.processInfo.systemUptime,0)
+        case .scrollEnded:
+            deskScrollCarry=0
+            try? log?.write(contentsOf:Data(String(format:"desk: scrolled %.0f points in %.1f s\n",scrolled.points,ProcessInfo.processInfo.systemUptime-scrolled.since).utf8))
+        case .space(let way):
+            guard enabled,deskSpaces,tapLearner==nil,tapTest==nil else{return}
+            // A moment later it says whether the space really moved, since macOS can ignore the keys.
+            let done=FlickShortcut.run(way<0 ? .left:.right){[weak self] moved in try? self?.log?.write(contentsOf:Data("desk: \(moved)\n".utf8))}
+            try? log?.write(contentsOf:Data("desk: \(done)\n".utf8))
+        }
+    }
+    // Says what the desk is waiting for while pointing: to lie flat the first time, then the slide that teaches it forward.
+    private func promptDesk(){
+        guard deskMode,enabled,!desk.ready || desk.learning else{return}
+        deskPromptAt=ProcessInfo.processInfo.systemUptime
+        if desk.ready{onDeskPrompt?("Slide the case away from you","arrow.up")}else{onDeskPrompt?("Lay the case flat on your desk","arrow.down")}
+    }
+    // A tap on top of the case clicks if the case lay still on the desk until then: setting it down after lifting it jolts it
+    // like a tap. The second tap of a double click comes soon after the first, so it needs less stillness.
+    private func deskTap(since:Double,jolt:Double,repeated:Bool,rows:[[Double]],readAt:Double){
+        let quick=deskTapAt.map{since-$0<Self.deskRepeatWithin} ?? false
+        guard desk.restedBefore(since,for:quick ? Self.deskRepeatRest:Self.deskTapRest) else{
+            try? log?.write(contentsOf:Data(String(format:"tap: ignored at %.2f, the case wasn’t lying still on the desk\n",since).utf8))
+            tapTest?(.rejected("not still on the desk"));return
+        }
+        desk.hold(until:since+ClosedCaseTapDetector.steadyFor);deskTapAt=since
+        guard enabled,let now=CGEvent(source:nil)?.location else{return}
+        // The click goes where the pointer was before the tap's jolt moved it, but only when nothing else has moved the pointer
+        // since desk mode last did: after the trackpad, a pause or a while, it goes where the pointer is.
+        var point=now
+        if let last=deskTrail.last,hypot(last.point.x-now.x,last.point.y-now.y)<1.5,since-last.t<1,let before=deskTrail.last(where:{$0.t<since}){point=before.point}
+        if tapTest==nil,point != now{moveCursor(to:point,from:now)}
+        click(point,onScreen:true,since:since,jolt:jolt,repeated:repeated,rows:rows,readAt:readAt)
+    }
+    // Moves the pointer by what the case slid since the last read, from wherever the pointer is, so the trackpad still works.
+    private func postDeskMove(at t:Double){
+        let moved=desk.takeMoved()
+        guard enabled,moved != .zero,ProcessInfo.processInfo.systemUptime-lastHost<0.25 else{return}
+        guard AXIsProcessTrusted(),let now=CGEvent(source:nil)?.location else{pause();return}
+        let target=deskClamped(CGPoint(x:now.x+moved.x*speed,y:now.y+moved.y*speed),from:now)
+        moveCursor(to:target,from:now)
+        deskTrail.append((t,target));while let first=deskTrail.first,t-first.t>0.5{deskTrail.removeFirst()}
+    }
+    // A held button drags, as with a mouse. Apps that read how far the mouse moved get that too, in whole points with what's
+    // left over carried to the next move, so a slow slide doesn't read as no motion at all.
+    private func moveCursor(to target:CGPoint,from now:CGPoint?=nil){
+        let start=now ?? CGEvent(source:nil)?.location ?? target
+        guard let event=CGEvent(mouseEventSource:nil,mouseType:NSEvent.pressedMouseButtons & 1 != 0 ? .leftMouseDragged:.mouseMoved,mouseCursorPosition:target,mouseButton:.left) else{return}
+        let wanted=CGVector(dx:target.x-start.x+deltaCarry.dx,dy:target.y-start.y+deltaCarry.dy),whole=CGVector(dx:wanted.dx.rounded(),dy:wanted.dy.rounded())
+        deltaCarry=CGVector(dx:wanted.dx-whole.dx,dy:wanted.dy-whole.dy)
+        event.setIntegerValueField(.mouseEventDeltaX,value:Int64(whole.dx))
+        event.setIntegerValueField(.mouseEventDeltaY,value:Int64(whole.dy))
+        event.post(tap:.cghidEventTap)
+        if let bounds=pointerBounds(),bounds.width>2,bounds.height>2{
+            let aim=CGPoint(x:min(1,max(0,(target.x-bounds.minX-1)/(bounds.width-2))),y:min(1,max(0,(target.y-bounds.minY-1)/(bounds.height-2))))
+            setAim(aim);onPoint?(aim)
+        }
+    }
+    // Off every display, the pointer stays at the edge of the one it was on.
+    private func deskClamped(_ point:CGPoint,from now:CGPoint)->CGPoint{
+        var ids=[CGDirectDisplayID](repeating:0,count:16),count:UInt32=0
+        if CGGetDisplaysWithPoint(point,16,&ids,&count) == .success,count>0{return point}
+        let bounds=CGGetDisplaysWithPoint(now,16,&ids,&count) == .success && count>0 ? CGDisplayBounds(ids[0]):CGDisplayBounds(CGMainDisplayID())
+        return CGPoint(x:min(max(point.x,bounds.minX),bounds.maxX-1),y:min(max(point.y,bounds.minY),bounds.maxY-1))
+    }
+    // Lifting the front or back scrolls the page under the pointer, at most every 8 ms, faster the further it's lifted. Stale
+    // motion, a modifier key held, or a tap being tested or taught scrolls nothing. Positive wheel1 scrolls toward the top.
+    private func postDeskScroll(){
+        let now=ProcessInfo.processInfo.systemUptime,dt=min(0.05,max(0,now-deskScrollTick));deskScrollTick=now
+        guard deskMode,enabled,desk.scrolling,tapTest==nil,tapLearner==nil,now-lastHost<0.1,
+              CGEventSource.flagsState(.combinedSessionState).isDisjoint(with:[.maskControl,.maskAlternate,.maskCommand,.maskShift]) else{deskScrollCarry=0;return}
+        deskScrollCarry+=desk.scrollVelocity*dt*(deskFrontScrollsUp ? 1:-1)
+        let points=max(-200,min(200,deskScrollCarry.rounded(.towardZero)))
+        guard points != 0,now-scrollPosted>=0.008,
+              let event=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:Int32(points),wheel2:0,wheel3:0) else{return}
+        event.setIntegerValueField(.scrollWheelEventIsContinuous,value:1)
+        if let location=CGEvent(source:nil)?.location{event.location=location}
+        event.post(tap:.cghidEventTap)
+        deskScrollCarry-=points;scrollPosted=now;scrolled.points+=abs(points)
     }
     func stop(){
         silentOutput?.stop();silentOutput=nil;TapClickSound.shared.stop()

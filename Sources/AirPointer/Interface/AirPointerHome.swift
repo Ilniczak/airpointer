@@ -26,6 +26,16 @@ struct PointerSettingsState:Equatable {
     var clickSound=true
     // The way this person's taps push the sensor, when setup learned one other than the usual.
     var tapDirection:[Double]?=nil
+    // Twist to scroll, and which way turning the case clockwise scrolls.
+    var scroll=true
+    var clockwiseScrollsDown=true
+    // Flick twice to switch spaces, open Mission Control or start and stop Wispr Flow dictation.
+    var flicks=true
+    // Desk mode: slide the closed case on a desk like a mouse. Whether lifting its front scrolls toward the top of the page,
+    // and whether tipping it onto a side switches spaces.
+    var desk=false
+    var deskFrontScrollsUp=true
+    var deskSpaces=true
 
     // Slider legacy: 10…60 stored as pointerSensitivity; speed is that value / 25.
     private static let sensitivityKey="pointerSensitivity"
@@ -33,6 +43,10 @@ struct PointerSettingsState:Equatable {
     private static let tapDirectionKey="tapDirection"
     private static let screenKey="pointerScreen"
     private static let screenIDKey="pointerScreenID"
+    private static let scrollKey="twistToScroll"
+    private static let clockwiseKey="twistClockwiseScrollsDown"
+    private static let flicksKey="flickShortcuts"
+    static let deskKeys=["deskMode","deskFrontScrollsUp","deskTipSwitchesSpaces"]
 
     static func screenIndex(chosen:String?,current:Int,in displays:[String?])->Int {
         if let chosen,let found=displays.firstIndex(of:chosen){return found}
@@ -46,6 +60,12 @@ struct PointerSettingsState:Equatable {
         }
         value.clickSound=UserDefaults.standard.object(forKey:clickSoundKey) as? Bool ?? true
         value.tapDirection=(UserDefaults.standard.array(forKey:tapDirectionKey) as? [Double]).flatMap{$0.count==3 ? $0:nil}
+        value.scroll=UserDefaults.standard.object(forKey:scrollKey) as? Bool ?? true
+        value.clockwiseScrollsDown=UserDefaults.standard.object(forKey:clockwiseKey) as? Bool ?? true
+        value.flicks=UserDefaults.standard.object(forKey:flicksKey) as? Bool ?? true
+        value.desk=UserDefaults.standard.object(forKey:deskKeys[0]) as? Bool ?? false
+        value.deskFrontScrollsUp=UserDefaults.standard.object(forKey:deskKeys[1]) as? Bool ?? true
+        value.deskSpaces=UserDefaults.standard.object(forKey:deskKeys[2]) as? Bool ?? true
         if let saved=UserDefaults.standard.object(forKey:screenKey) as? Int{value.screen=max(0,saved)}
         value.screenID=UserDefaults.standard.string(forKey:screenIDKey)
         return value
@@ -57,6 +77,10 @@ struct PointerSettingsState:Equatable {
         UserDefaults.standard.set(min(60,max(10,speed*25)),forKey:Self.sensitivityKey)
         UserDefaults.standard.set(clickSound,forKey:Self.clickSoundKey)
         if let tapDirection{UserDefaults.standard.set(tapDirection,forKey:Self.tapDirectionKey)}else{UserDefaults.standard.removeObject(forKey:Self.tapDirectionKey)}
+        UserDefaults.standard.set(scroll,forKey:Self.scrollKey)
+        UserDefaults.standard.set(clockwiseScrollsDown,forKey:Self.clockwiseKey)
+        UserDefaults.standard.set(flicks,forKey:Self.flicksKey)
+        for (key,value) in zip(Self.deskKeys,[desk,deskFrontScrollsUp,deskSpaces]){UserDefaults.standard.set(value,forKey:key)}
         UserDefaults.standard.set(screen,forKey:Self.screenKey)
         if let screenID{UserDefaults.standard.set(screenID,forKey:Self.screenIDKey)}else{UserDefaults.standard.removeObject(forKey:Self.screenIDKey)}
     }
@@ -64,24 +88,26 @@ struct PointerSettingsState:Equatable {
 
 func runPointerSettingsChecks()throws {
     let defaults=UserDefaults.standard
-    let keys=["pointerSensitivity","tapClickSound","pointerScreen","pointerScreenID","tapDirection"]
+    let keys=["pointerSensitivity","tapClickSound","pointerScreen","pointerScreenID","tapDirection","twistToScroll","twistClockwiseScrollsDown","flickShortcuts"]+PointerSettingsState.deskKeys
     let prior=Dictionary(uniqueKeysWithValues:keys.map{($0,defaults.object(forKey:$0))})
     defer{for key in keys{if let value=prior[key]{defaults.set(value,forKey:key)}else{defaults.removeObject(forKey:key)}}}
-    defaults.removeObject(forKey:"pointerSensitivity")
-    defaults.removeObject(forKey:"tapClickSound")
-    defaults.removeObject(forKey:"pointerScreen")
-    defaults.removeObject(forKey:"pointerScreenID")
-    defaults.removeObject(forKey:"tapDirection")
+    for key in keys{defaults.removeObject(forKey:key)}
     let fresh=PointerSettingsState.loadPersisted()
-    guard fresh.speed==1,fresh.clickSound,fresh.screen==0,fresh.screenID==nil,fresh.tapDirection==nil else{
-        throw LessonError.message("Default pointer settings should be speed 1, click sound on, screen 0.")
+    guard fresh.speed==1,fresh.clickSound,fresh.screen==0,fresh.screenID==nil,fresh.tapDirection==nil,fresh.scroll,fresh.clockwiseScrollsDown,fresh.flicks else{
+        throw LessonError.message("Default pointer settings should be speed 1, click sound on, screen 0, twist to scroll on, clockwise down, flicks on.")
     }
-    var sample=PointerSettingsState(screen:1,screenID:"side",speed:1.4,clickSound:false,tapDirection:[0.6,0,-0.8])
+    guard !fresh.desk,fresh.deskFrontScrollsUp,fresh.deskSpaces else{
+        throw LessonError.message("Desk mode should start off, with lifting the front scrolling up and tipping switching spaces.")
+    }
+    var sample=PointerSettingsState(screen:1,screenID:"side",speed:1.4,clickSound:false,tapDirection:[0.6,0,-0.8],scroll:false,clockwiseScrollsDown:false,flicks:false)
+    sample.desk=true;sample.deskFrontScrollsUp=false;sample.deskSpaces=false
     sample.clampSpeed();sample.persist()
     let loaded=PointerSettingsState.loadPersisted()
-    guard abs(loaded.speed-1.4)<1e-9,!loaded.clickSound,loaded.screen==1,loaded.screenID=="side",loaded.tapDirection==[0.6,0,-0.8] else{
+    guard abs(loaded.speed-1.4)<1e-9,!loaded.clickSound,loaded.screen==1,loaded.screenID=="side",loaded.tapDirection==[0.6,0,-0.8],
+          !loaded.scroll,!loaded.clockwiseScrollsDown,!loaded.flicks else{
         throw LessonError.message("Pointer settings did not round-trip through UserDefaults.")
     }
+    guard loaded.desk,!loaded.deskFrontScrollsUp,!loaded.deskSpaces else{throw LessonError.message("Desk settings did not round-trip through UserDefaults.")}
     // The chosen display wherever it now sits; with it unplugged, a display that exists; with no choice, the same place.
     guard PointerSettingsState.screenIndex(chosen:"side",current:0,in:["main","other","side"])==2,
           PointerSettingsState.screenIndex(chosen:"side",current:2,in:["main","other"])==1,
@@ -256,9 +282,9 @@ final class AirPointerHome:NSObject,NSWindowDelegate {
     var onDisconnect:(()->Void)?
     var onSetup:(()->Void)?
     var onTeachTap:(()->Void)?
+    var onDeskSetup:(()->Void)?
     var onSettings:(()->Void)?
     var onPointerSettingsChange:((PointerSettingsState)->Void)?
-    var onClose:(()->Void)?
 
     fileprivate var phase=HomeControlPhase.needsInputs
     fileprivate var inputsReady=false
@@ -278,6 +304,8 @@ final class AirPointerHome:NSObject,NSWindowDelegate {
         super.init()
         window.title="AirPointer";window.titleVisibility = .hidden
         window.isReleasedWhenClosed=false;window.delegate=self
+        // Opening it brings it to the Space in use, over a full-screen app too, instead of switching back to the Space it first opened on.
+        window.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
         window.titlebarAppearsTransparent=true;window.titlebarSeparatorStyle = .none
         window.backgroundColor=HomePalette.canvas
         window.contentMinSize=NSSize(width:400,height:620);window.contentMaxSize=NSSize(width:560,height:4000)
@@ -362,15 +390,14 @@ final class AirPointerHome:NSObject,NSWindowDelegate {
     @objc fileprivate func openSettings(){onSettings?()}
 
     private func handleEscape() {
+        // In Settings, esc only leaves Settings: a step that offers Cancel there, as after switching desk mode on or off, must
+        // not end the connection.
+        if page == .settings{present(.pointer);return}
         switch phase {
         case .running,.connecting,.closedCase(.openLid),.closedCase(.turnUpright),.closedCase(.holdStill):onControl?();return
         default:break
         }
         if page == .settings{present(.pointer)}
-    }
-
-    func windowWillClose(_ notification:Notification) {
-        onClose?()
     }
 }
 
@@ -444,9 +471,14 @@ private final class PointerPage:NSObject {
     }
 
     func render() {
-        let phase=home.phase
-        let hero=hmHero(phase),command=hmCommand(phase)
-        rkSetText(title,hero.0);rkSetText(subtitle,hero.1)
+        let phase=home.phase,desk=home.pointerSettings.desk
+        var hero=hmHero(phase);let command=hmCommand(phase)
+        // On a desk the case lies flat and slides, rather than being held up and aimed.
+        if desk,phase == .ready{hero=("Ready to slide","Lay the closed case flat on your desk.")}
+        if desk,phase == .running{hero=("Pointing","Slide the case on your desk. Tap its top to click, and lift its front or back to scroll.")}
+        rkSetText(title,hero.0);rkSetText(subtitle,phase == .running && !desk && home.pointerSettings.scroll ? hero.1+" Twist it to scroll.":hero.1)
+        recenter.toolTip=desk ? "A desk has no center to come back to":"Recenter on where you’re aiming"
+        recalibrate.toolTip=desk ? "Set up the desk again: lay it flat, then slide it away and to the right":"Point at three dots so AirPointer knows where your screen is"
         if primary.title != command.title{primary.title=command.title}
         if primary.hint != command.hint{primary.hint=command.hint}
         // The hint names the key: Return confirms the closed lid, esc cancels.
@@ -490,7 +522,7 @@ private final class PointerPage:NSObject {
         // Centered rows live in holders; hiding the holder collapses the row.
         // The closed case stays connected through Pause until Disconnect.
         switch phase {
-        case .running,.paused:recenter.isHidden=false;recalibrate.isHidden=false;disconnect.isHidden=false;secondary.superview?.isHidden=false
+        case .running,.paused:recenter.isHidden=desk;recalibrate.isHidden=false;disconnect.isHidden=false;secondary.superview?.isHidden=false
         case .ready:recenter.isHidden=true;recalibrate.isHidden=false;disconnect.isHidden=false;secondary.superview?.isHidden=false
         case .closedCase(.calibrate):recenter.isHidden=true;recalibrate.isHidden=true;disconnect.isHidden=false;secondary.superview?.isHidden=false
         // Saved edges might not suit a new grip, so all three dots stay one click away.
@@ -515,6 +547,13 @@ private final class SettingsPage:NSObject {
     private let pairs=NSPopUpButton()
     private let speed=NSSlider(value:1,minValue:0.4,maxValue:2.4,target:nil,action:nil)
     private let clickSound=InkSwitch()
+    private let scroll=InkSwitch()
+    private let clockwise=NSPopUpButton()
+    private let flicks=InkSwitch()
+    private let desk=InkSwitch()
+    private let deskFront=NSPopUpButton()
+    private let deskSpaces=InkSwitch()
+    private lazy var deskSetup=RemoteButton("Set Up Desk…",style:.secondary,height:32,target:self,action:#selector(setUpDesk))
     private let shortcutControl=PointerShortcutControl()
     private let speedValue=rkLabel("1.0×",13,.medium)
 
@@ -545,14 +584,32 @@ private final class SettingsPage:NSObject {
         track.setHuggingPriority(.init(1),for:.horizontal)
         let slider=rkHStack([track,speedValue],spacing:14);slider.alignment = .top
         column.addFull(slider)
+        column.addHeader("On a desk")
+        desk.setAccessibilityLabel("Use it like a mouse");desk.onChange={[weak self] _ in self?.changed(nil)}
+        column.addFull(hmSettingRow("Use it like a mouse","Lay the closed case flat on your desk and slide it. Tap its top to click, and lift it to move it somewhere else.",desk))
+        column.addFull(hmSettingRow("Desk setup","Measures your desk and which way the case slides forward and right. It opens when you turn this on.",deskSetup))
+        deskFront.addItems(withTitles:["Scrolls up","Scrolls down"]);deskFront.target=self;deskFront.action=#selector(changed(_:))
+        deskFront.setAccessibilityLabel("Lifting the front")
+        column.addFull(hmSettingRow("Lifting the front","Lift the back to scroll the other way, and lift it further to scroll faster.",deskFront))
+        deskSpaces.setAccessibilityLabel("Tip to switch spaces");deskSpaces.onChange={[weak self] _ in self?.changed(nil)}
+        column.addFull(hmSettingRow("Tip to switch spaces","Tip the case onto its left or right side to go to the space beside this one.",deskSpaces))
         column.addHeader("Tap to click")
         clickSound.setAccessibilityLabel("Click sound");clickSound.onChange={[weak self] _ in self?.changed(nil)}
         column.addFull(hmSettingRow("Click sound","Plays on this Mac when a tap on the case clicks.",clickSound))
         let teachTap=RemoteButton("Teach Tap…",style:.secondary,height:32,target:self,action:#selector(teachTap))
         column.addFull(hmSettingRow("Your tap","Tap the case three times so AirPointer knows how your taps feel.",teachTap))
+        column.addHeader("Scroll")
+        scroll.setAccessibilityLabel("Twist to scroll");scroll.onChange={[weak self] _ in self?.changed(nil)}
+        column.addFull(hmSettingRow("Twist to scroll","While you aim, turn the case like a dial. Turn it further to scroll faster, and back to stop.",scroll))
+        clockwise.addItems(withTitles:["Scrolls down","Scrolls up"]);clockwise.target=self;clockwise.action=#selector(changed(_:))
+        clockwise.setAccessibilityLabel("Turning clockwise")
+        column.addFull(hmSettingRow("Turning clockwise",nil,clockwise))
+        column.addHeader("Flicks")
+        flicks.setAccessibilityLabel("Flick to switch spaces");flicks.onChange={[weak self] _ in self?.changed(nil)}
+        column.addFull(hmSettingRow("Flick to switch spaces","Flick the case twice, out and back, to the left or right to go to the space beside this one. Twice down shows Mission Control, and twice up starts or stops dictating in Wispr Flow, if it’s installed.",flicks))
         column.addHeader("Calibration")
         let recalibrate=RemoteButton("Recalibrate…",style:.secondary,height:32,target:self,action:#selector(recalibrate))
-        column.addFull(hmSettingRow("Your screen","Point at three dots so AirPointer knows where your screen is.",recalibrate))
+        column.addFull(hmSettingRow("Your screen","Point at three dots so AirPointer knows where your screen is. On a desk, it opens the desk setup again.",recalibrate))
         column.addHeader("Shortcut")
         column.addFull(hmSettingRow("Turn the pointer on or off",detail:shortcutControl.note,shortcutControl))
         column.addFull(RemoteRule())
@@ -573,10 +630,19 @@ private final class SettingsPage:NSObject {
         rkSetText(speedValue,String(format:"%.1f×",state.speed))
         speed.setAccessibilityValueDescription(String(format:"%.1f times normal speed",state.speed))
         clickSound.setOn(state.clickSound,animated:false)
+        scroll.setOn(state.scroll,animated:false)
+        clockwise.selectItem(at:state.clockwiseScrollsDown ? 0:1);clockwise.isEnabled=state.scroll
+        flicks.setOn(state.flicks,animated:false)
+        desk.setOn(state.desk,animated:false)
+        deskFront.selectItem(at:state.deskFrontScrollsUp ? 0:1);deskFront.isEnabled=state.desk
+        deskSpaces.setOn(state.deskSpaces,animated:false);deskSpaces.isEnabled=state.desk
+        deskSetup.isEnabled=state.desk
     }
     @objc private func changed(_ sender:Any?) {
         var value=home.pointerSettings
         value.screen=max(0,screens.indexOfSelectedItem);value.speed=(speed.doubleValue*10).rounded()/10;value.clickSound=clickSound.isOn
+        value.scroll=scroll.isOn;value.clockwiseScrollsDown=clockwise.indexOfSelectedItem != 1;value.flicks=flicks.isOn
+        value.desk=desk.isOn;value.deskFrontScrollsUp=deskFront.indexOfSelectedItem != 1;value.deskSpaces=deskSpaces.isOn
         if !value.pairs.isEmpty{value.pair=pairs.indexOfSelectedItem-(value.pair<0 ? 1:0)}
         home.changePointerSettings(value)
     }
@@ -584,4 +650,5 @@ private final class SettingsPage:NSObject {
     @objc private func recalibrate(){home.onLearnGrip?()}
     @objc private func setup(){home.onSetup?()}
     @objc private func teachTap(){home.onTeachTap?()}
+    @objc private func setUpDesk(){home.onDeskSetup?()}
 }

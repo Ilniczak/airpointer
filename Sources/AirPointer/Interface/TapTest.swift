@@ -86,6 +86,8 @@ struct TapTestRun {
         if why.contains("not still") || why.contains("just before"){return "the case wasn’t still"}
         if why.contains("not on the front"){return "the jolt wasn’t on the front"}
         if why.contains("too soft"){return "too soft"}
+        if why.contains("the case turned"){return "the case turned right after"}
+        if why.contains("the aim moved"){return "the case moved right after"}
         return "other"
     }
     var summary:String{
@@ -178,6 +180,7 @@ final class TapTestWindow:NSObject,NSWindowDelegate {
         // Measured at no width, a long instruction would stretch the window.
         instruction.preferredMaxLayoutWidth=432
         window.title="AirPointer · Tap Test";window.delegate=self;window.isReleasedWhenClosed=false
+        window.collectionBehavior=[.moveToActiveSpace,.fullScreenAuxiliary]
         let stage=RemoteSurface(HomePalette.stage,radius:12);stage.translatesAutoresizingMaskIntoConstraints=false
         let inner=rkVStack([prompt,progress,dots],spacing:10,align:.centerX);inner.translatesAutoresizingMaskIntoConstraints=false
         stage.addSubview(inner)

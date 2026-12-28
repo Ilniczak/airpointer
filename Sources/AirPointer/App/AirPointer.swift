@@ -19,6 +19,9 @@ final class App: NSObject, NSApplicationDelegate {
     var pointerSettings=PointerSettingsState.loadPersisted()
     var closedCaseSession:ClosedCaseSession?
     var tapTestWindow:TapTestWindow?
+    var deskSetupWindow:DeskSetupWindow?
+    // The desk setup opens by itself once a connection, for a desk not set up yet.
+    var deskSetupOffered=false
     var setupTaps=SetupTaps()
     // Set when the person backs out of closed-case calibration, so the dots don't reopen on the next tick.
     var closedCalibrationDeclined=false
@@ -35,10 +38,10 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.global(qos: .utility).async { pruneClosedCaseSessions(in: ClosedCaseSession.pointerSessions, keeping: ClosedCaseSession.keptSessions) }
-        NSApp.setActivationPolicy(.regular)
+        // AirPointer lives in the menu bar: no Dock icon, and it keeps pointing with every window closed.
+        NSApp.setActivationPolicy(.accessory)
         if let url=Bundle.main.url(forResource:"AppIcon",withExtension:"icns"),let icon=NSImage(contentsOf:url){
             NSApp.applicationIconImage=icon
-            NSApp.dockTile.display()
         }
         refreshScreenList()
         calibrator.onCancel = { [weak self] in
@@ -52,11 +55,13 @@ final class App: NSObject, NSApplicationDelegate {
         RunLoop.main.add(stateTimer,forMode:.common);timer=stateTimer
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        // Only a first run opens a window; after that the window waits for the menu bar.
         if needsSetup{showSetup()}
-        else{showHome()}
     }
 
     @objc func recalibrate() {
+        // On a desk, recalibrating is the desk setup.
+        if pointerSettings.desk{showDeskSetup();return}
         if let session=closedCaseSession,session.isActive{closedCalibrationDeclined=false;session.recalibrate();return}
         // Calibration captures from the closed case, so it needs a connection first.
         pause();showHome();home?.setNotice("Connect your AirPods first, then recalibrate.")
@@ -95,9 +100,12 @@ final class App: NSObject, NSApplicationDelegate {
         file.addItem(item("Recenter",#selector(homeMenuRecenter),"r"))
         file.addItem(item("Recalibrate…",#selector(recalibrate)))
         let disconnect=item("Disconnect",#selector(disconnectClosedCase));file.addItem(disconnect);disconnectMenuItem=disconnect
-        file.addItem(.separator())
+        // A menu-bar app never shows its menus, so About and the developer tools open from an Option-click on its icon.
+        let extras=NSMenu()
+        extras.addItem(item("About AirPointer",#selector(showAbout)))
+        extras.addItem(.separator())
         let developer=NSMenu(title:"Developer"),developerItem=NSMenuItem(title:"Developer",action:nil,keyEquivalent:"")
-        developerItem.submenu=developer;file.addItem(developerItem)
+        developerItem.submenu=developer;extras.addItem(developerItem)
         let macAudio=item("Keep audio on Mac",#selector(toggleMacAudioProtection));macAudio.state = .on
         developer.addItem(macAudio);macAudioProtectionItem=macAudio
         developer.addItem(item("Tap Test…",#selector(showTapTest)))
@@ -118,9 +126,10 @@ final class App: NSObject, NSApplicationDelegate {
         windows.addItem(item("AirPointer",#selector(showWindow),"0"))
         NSApp.windowsMenu=windows
         NSApp.mainMenu=main
-        installStatusBar()
+        installStatusBar();statusBar?.extras=extras
     }
     @objc func showWindow() { showHome() }
+    @objc func showAbout(){NSApp.activate(ignoringOtherApps:true);NSApp.orderFrontStandardAboutPanel(nil)}
     @objc func toggleMacAudioProtection(){
         macAudioProtectionEnabled.toggle()
         macAudioProtectionItem?.state=macAudioProtectionEnabled ? .on:.off
@@ -140,7 +149,7 @@ final class App: NSObject, NSApplicationDelegate {
         refreshHome();refreshSetup();refreshStatusBar()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    // The Dock brings back a hidden, minimized or closed window. The notch and HUD panels don't count as windows.
+    // Opening AirPointer again, from Finder or Spotlight, brings back a hidden, minimized or closed window. The notch and HUD panels don't count as windows.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         sender.unhide(nil)
         let windows=sender.windows.filter{ !($0 is NSPanel) }
@@ -167,6 +176,17 @@ if CommandLine.arguments.contains("--check-audio-output-policy") {
 } else if let index=CommandLine.arguments.firstIndex(of:"--check-closed-case-tap") {
     let fixtures=CommandLine.arguments.indices.contains(index+1) ? URL(fileURLWithPath:CommandLine.arguments[index+1]):nil
     do{try runClosedCaseTapChecks(fixtures:fixtures)}catch{fputs("Closed-case tap check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+} else if let index=CommandLine.arguments.firstIndex(of:"--check-closed-case-scroll") {
+    let fixtures=CommandLine.arguments.indices.contains(index+1) ? URL(fileURLWithPath:CommandLine.arguments[index+1]):nil
+    do{try runClosedCaseScrollChecks(fixtures:fixtures)}catch{fputs("Closed-case scroll check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+} else if let index=CommandLine.arguments.firstIndex(of:"--check-closed-case-flick") {
+    let fixtures=CommandLine.arguments.indices.contains(index+1) ? URL(fileURLWithPath:CommandLine.arguments[index+1]):nil
+    do{try runClosedCaseFlickChecks(fixtures:fixtures)}catch{fputs("Closed-case flick check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+} else if let index=CommandLine.arguments.firstIndex(of:"--post-space-shortcut") {
+    exit(runSpaceShortcutPost(Array(CommandLine.arguments.dropFirst(index+1))))
+} else if let index=CommandLine.arguments.firstIndex(of:"--check-closed-case-desk") {
+    let fixtures=CommandLine.arguments.indices.contains(index+1) ? URL(fileURLWithPath:CommandLine.arguments[index+1]):nil
+    do{try runClosedCaseDeskChecks(fixtures:fixtures);try runClosedCaseDeskSetupChecks()}catch{fputs("Closed-case desk check failed: \(error.localizedDescription)\n",stderr);exit(1)}
 } else if CommandLine.arguments.contains("--check-closed-case-native") {
     do{try runClosedCaseNativeChecks()}catch{fputs("Closed-case native check failed: \(error.localizedDescription)\n",stderr);exit(1)}
 } else if CommandLine.arguments.contains("--check-home") {
@@ -183,8 +203,11 @@ if CommandLine.arguments.contains("--check-audio-output-policy") {
     do{try runPointerSettingsChecks()}catch{fputs("Pointer settings check failed: \(error.localizedDescription)\n",stderr);exit(1)}
     do{try runClosedCaseStageChecks()}catch{fputs("Closed-case stage check failed: \(error.localizedDescription)\n",stderr);exit(1)}
     do{try runClosedCaseTapChecks(fixtures:nil)}catch{fputs("Closed-case tap check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+    do{try runClosedCaseScrollChecks(fixtures:nil)}catch{fputs("Closed-case scroll check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+    do{try runClosedCaseFlickChecks(fixtures:nil)}catch{fputs("Closed-case flick check failed: \(error.localizedDescription)\n",stderr);exit(1)}
+    do{try runClosedCaseDeskChecks(fixtures:nil);try runClosedCaseDeskSetupChecks()}catch{fputs("Closed-case desk check failed: \(error.localizedDescription)\n",stderr);exit(1)}
     do{try runTapTestChecks()}catch{fputs("Tap test check failed: \(error.localizedDescription)\n",stderr);exit(1)}
-    print("PASS: audio output policy, screen mapping, pose math, pointer settings, session stages, closed-case tap detection and the tap test")
+    print("PASS: audio output policy, screen mapping, pose math, pointer settings, session stages, closed-case tap detection, twist to scroll, flicks, desk mode and the tap test")
 } else {
     let app = NSApplication.shared
     let delegate = App()

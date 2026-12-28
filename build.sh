@@ -18,6 +18,7 @@ cp Assets/TapClick/LICENSE-cuelume.txt AirPointer.app/Contents/Resources/LICENSE
 cp Sources/AirPointer/Session/Orientation.js AirPointer.app/Contents/Resources/ClosedCaseOrientation.js
 mv -f "$compiled/ClosedCaseMotion.bin" "$compiled/ClosedCaseRestore.bin" AirPointer.app/Contents/Resources/
 # The app finds the paired AirPods itself; no address is built in.
+# LSUIElement keeps it out of the Dock and the app switcher: AirPointer lives in the menu bar.
 cat > AirPointer.app/Contents/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,6 +31,7 @@ cat > AirPointer.app/Contents/Info.plist <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.2</string>
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSBluetoothAlwaysUsageDescription</key><string>AirPointer connects to your paired AirPods to keep motion available with the case closed.</string>
 </dict></plist>
@@ -43,3 +45,6 @@ codesign --force --sign "$airpointer_signing_identity" --timestamp=none AirPoint
 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister -f "$PWD/AirPointer.app"
 AirPointer.app/Contents/MacOS/AirPointer --self-test
 AirPointer.app/Contents/MacOS/AirPointer --check-closed-case-tap Tests/TapFixtures.csv
+AirPointer.app/Contents/MacOS/AirPointer --check-closed-case-scroll Tests/TapFixtures.csv
+AirPointer.app/Contents/MacOS/AirPointer --check-closed-case-flick Tests/TapFixtures.csv
+AirPointer.app/Contents/MacOS/AirPointer --check-closed-case-desk Tests/TapFixtures.csv

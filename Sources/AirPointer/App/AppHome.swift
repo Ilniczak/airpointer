@@ -15,10 +15,13 @@ extension App {
         applyPointerSettings(pointerSettings,to:session)
         session.onPoint={ [weak self] point in self?.homePreview.point=point;self?.statusBar?.updatePointer(point) }
         session.onFrame={ [weak self] frame in if self?.calibrator.closedCase != nil{self?.calibrator.feed(frame)} }
-        closedCalibrationDeclined=false
+        // Desk mode says what it needs, like the slide that teaches it forward, on the pointer's screen.
+        session.onDeskPrompt={ [weak self] text,symbol in guard let self else{return};self.hud.show(text,symbol:symbol,on:self.controlledScreen) }
+        closedCalibrationDeclined=false;deskSetupOffered=false
         session.onUpdate={ [weak self] session in
             guard let self,self.closedCaseSession === session else{return}
             self.closedCaseOwnsInput=session.isActive
+            if session.deskSetupReady,!session.deskSetUp,!self.deskSetupOffered{self.deskSetupOffered=true;self.showDeskSetup()}
             // Setup asks for calibration on its own step; elsewhere the dots appear as soon as the case is upright.
             // A finished calibration leaves the overlay to show "Calibrated"; anything else ends it.
             if session.stage == .calibrating{if self.setup?.window.isVisible != true && !session.centersItself{self.presentClosedCalibration(session)}}
@@ -76,10 +79,11 @@ extension App {
             view.onDisconnect={ [weak self] in self?.disconnectClosedCase() }
             view.onSetup={ [weak self] in self?.runSetupAgain() }
             view.onTeachTap={ [weak self] in self?.teachTap() }
+            view.onDeskSetup={ [weak self] in self?.showDeskSetup() }
             view.onSettings={ [weak self] in self?.showHomeSettings() }
             view.onPointerSettingsChange={ [weak self] value in self?.applyHomePointerSettings(value) }
-            view.onClose={ [weak self] in self?.pause() }
-            home=view
+            // The window opens on demand, so it picks up why the last connection ended.
+            home=view;view.setNotice(closedCaseSession?.endReason)
         }
         refreshHome();home?.show()
     }
@@ -97,13 +101,16 @@ extension App {
             case .calibrating:closedCalibrationDeclined=false;presentClosedCalibration(session)
             case .ready:session.resumeCursor()
             case .pointing:pause()
+            // After a switch between desk and air the case is still connected: Start asks for pointing once it's ready.
+            case .settling,.holding:if session.switchedModes{session.resumeWhenReady()}else{disconnectClosedCase()}
             default:disconnectClosedCase()
             }
             refreshHome();return
         }
         guard !closedCaseOwnsInput,!showConnectEffectsFirst() else{return}
         home?.setNotice(nil)
-        startClosedPointerSession()
+        // With no window showing, as from the menu bar, the notch walks through the steps, as it does for fn ⌃.
+        startClosedPointerSession(fromNotch:home?.window.isVisible != true && setup?.window.isVisible != true)
     }
     func homeRecenter(){if let session=closedCaseSession,session.isActive{session.recenter()}else{pause();refreshHome()}}
     // The phase drives the window, the menu bar and the HUD, so it is
@@ -121,6 +128,7 @@ extension App {
             case .ready:title="Start Pointing"
             case .closeLid:title="Lid Closed"
             case .calibrating:title="Start Calibration"
+            case .settling,.holding:title=session.switchedModes ? "Start Pointing":"Cancel Connecting"
             default:title="Cancel Connecting"
             }
         }else{title="Start Pointing"}
@@ -151,6 +159,8 @@ extension App {
     }
     private func applyPointerSettings(_ value:PointerSettingsState,to session:ClosedCaseSession){
         session.speed=value.speed;session.clickSound=value.clickSound;session.tapDirection=value.tapDirection
+        session.scrolls=value.scroll;session.clockwiseScrollsDown=value.clockwiseScrollsDown;session.flicks=value.flicks
+        session.deskMode=value.desk;session.deskFrontScrollsUp=value.deskFrontScrollsUp;session.deskSpaces=value.deskSpaces
         session.screenIndex=value.screen
     }
     func applyHomePointerSettings(_ value:PointerSettingsState){
@@ -160,14 +170,22 @@ extension App {
             do{try ClosedCaseAirPods.save(closedCasePairs[value.pair])}catch{home?.setNotice("AirPointer couldn’t save which AirPods to use. Try again.")}
         }
         var next=value;next.clampSpeed()
-        let screenChanged=pointerSettings.screen != next.screen
+        let screenChanged=pointerSettings.screen != next.screen,deskTurnedOn=next.desk && !pointerSettings.desk
         pointerSettings.speed=next.speed
         pointerSettings.clickSound=next.clickSound
+        pointerSettings.scroll=next.scroll;pointerSettings.clockwiseScrollsDown=next.clockwiseScrollsDown;pointerSettings.flicks=next.flicks
+        pointerSettings.desk=next.desk;pointerSettings.deskFrontScrollsUp=next.deskFrontScrollsUp;pointerSettings.deskSpaces=next.deskSpaces
         if screenChanged,NSScreen.screens.indices.contains(next.screen){pointerSettings.screen=next.screen;pointerSettings.screenID=NSScreen.screens[next.screen].displayID}
         pointerSettings.persist()
         if screenChanged{pause()}
         if let session=closedCaseSession{applyPointerSettings(pointerSettings,to:session)}
         home?.updatePointerSettings(homePointerSettings())
+        // Turning desk mode on walks through the desk setup, which teaches it the desk before the pointer moves.
+        if deskTurnedOn{showDeskSetup()}
+    }
+    @objc func showDeskSetup(){
+        if deskSetupWindow==nil{deskSetupWindow=DeskSetupWindow{[weak self] in self?.closedCaseSession}}
+        deskSetupWindow?.show()
     }
     @objc func openHomeSettings(){showHome();showHomeSettings()}
     @objc func homeMenuControl(){showHome();homeControlAction()}
@@ -238,9 +256,13 @@ extension App {
             case .tooSoft:self.setupTaps.soft=true
             case .finished(let direction):
                 self.setupTaps=SetupTaps(heard:ClosedCaseTapLearner.taps,learned:true)
-                self.pointerSettings.tapDirection=direction==ClosedCaseTapDetector.tapDirection ? nil:[direction.x,direction.y,direction.z]
-                self.pointerSettings.persist()
-                self.closedCaseSession?.tapDirection=self.pointerSettings.tapDirection
+                // On a desk a tap pushes the case down into it, which desk mode works out from how the case lies, so taps
+                // taught there would only spoil the hand-held direction.
+                if self.closedCaseSession?.deskMode != true{
+                    self.pointerSettings.tapDirection=direction==ClosedCaseTapDetector.tapDirection ? nil:[direction.x,direction.y,direction.z]
+                    self.pointerSettings.persist()
+                    self.closedCaseSession?.tapDirection=self.pointerSettings.tapDirection
+                }
             case .failed:self.setupTaps=SetupTaps(failed:true)
             }
             self.refreshSetup()
@@ -271,9 +293,10 @@ extension App {
 extension App {
     func installStatusBar(){
         let bar=StatusBarController()
+        // Allow goes through the window, as fn ⌃ does, so there's a window to come back to once access arrives.
         bar.onToggleControl={ [weak self] in
             guard let self else{return}
-            self.homeControlAction()
+            if AXIsProcessTrusted(){self.homeControlAction()}else{self.homeMenuControl()}
         }
         bar.onRecenter={ [weak self] in self?.homeRecenter() }
         bar.onPause={ [weak self] in self?.pause();self?.refreshHome() }
@@ -304,11 +327,11 @@ extension App {
         case .closedCase(.holdStill):status = .connecting;detail="Put the closed case on a flat surface."
         case .closedCase(.calibrate):status = .connecting;detail="Point at the dots on your screen."
         case .closedCase(.recenter):status = .connecting;detail="Point at the dot in the center of your screen."
-        case .ready:status = .ready;detail="Hold the closed case upright."
+        case .ready:status = .ready;detail=pointerSettings.desk ? "Lay the closed case flat on your desk.":"Hold the closed case upright."
         case .running:status = .live;detail="Press \(PointerShortcut.current.label) to pause from any app"
         case .paused(let reason):status = .paused(reason=="Paused" ? "":reason);detail="Resume when you’re ready."
         }
-        statusBar?.update(MenuBarState(status:status,detail:detail,speed:pointerSettings.speed,canDisconnect:closedCaseSession?.isActive == true))
+        statusBar?.update(MenuBarState(status:status,detail:detail,speed:pointerSettings.speed,canDisconnect:closedCaseSession?.isActive == true,desk:pointerSettings.desk))
         announcePhaseChange()
     }
     // The HUD answers "what just happened?" on the screen being presented.

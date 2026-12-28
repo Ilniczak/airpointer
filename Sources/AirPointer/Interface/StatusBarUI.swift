@@ -10,6 +10,8 @@ struct MenuBarState:Equatable {
     var detail=""
     var speed=1.0
     var canDisconnect=false
+    // On a desk there is no center, so Recenter isn't offered.
+    var desk=false
 }
 enum MenuBarCommand{case toggleControl,recenter,pause,open,calibrate,disconnect,settings,quit}
 
@@ -66,6 +68,8 @@ private func menuFit(_ text:String,_ width:CGFloat,_ font:NSFont)->String {
 final class StatusBarController:NSObject,NSPopoverDelegate {
     var onToggleControl,onRecenter,onPause,onOpen,onCalibrate,onDisconnect,onSettings,onQuit:(()->Void)?
     var onSpeedChange:((Double)->Void)?
+    // What an Option-click shows: About and the developer tools, which have no row in the popover.
+    var extras:NSMenu?
     private let item:NSStatusItem
     private let popover=NSPopover()
     private let content=MenuBarContentController()
@@ -166,6 +170,11 @@ final class StatusBarController:NSObject,NSPopoverDelegate {
         if button.accessibilityLabel() != label{button.setAccessibilityLabel(label);button.toolTip="AirPointer — \(status.title)"}
     }
     @objc private func clicked() {
+        if NSEvent.modifierFlags.contains(.option),let extras {
+            if popover.isShown{popover.performClose(nil)}
+            item.button?.highlight(true);extras.popUp(positioning:nil,at:NSEvent.mouseLocation,in:nil);item.button?.highlight(false)
+            return
+        }
         if popover.isShown{popover.performClose(nil)}
         else if CACurrentMediaTime()-closedAt>0.3{showPopover()}
     }
@@ -310,6 +319,9 @@ final class MenuBarContentController:NSViewController {
             if !live{if case .paused=status{}else{pad.point=CGPoint(x:0.5,y:0.5)}}
             if recenter.isEnabled != status.connected{recenter.isEnabled=status.connected}
             if pause.isEnabled != status.running{pause.isEnabled=status.running}
+        }
+        if force || old?.desk != state.desk {
+            if recenter.isHidden != state.desk{recenter.isHidden=state.desk}
         }
         // The key chip is for pausing, so it shows only while there is something to pause.
         let hint=status.running ? PointerShortcut.current.label:nil

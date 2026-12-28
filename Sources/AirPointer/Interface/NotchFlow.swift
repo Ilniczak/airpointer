@@ -295,6 +295,9 @@ extension App {
             case .off:notch?.show(.finishing,for:fromWindow ? 1.6:nil)
             case .pointing:pause();if fromWindow{notch?.show(.paused,for:1.6)}
             case .ready:session.resumeCursor();if fromWindow && session.stage == .pointing{notch?.show(.pointing,for:1.6)}
+            // After a switch between desk and air the case is still connected: the shortcut asks for pointing once it's ready.
+            case .settling where session.switchedModes,.holding where session.switchedModes,.calibrating where session.switchedModes:
+                session.resumeWhenReady()
             default:disconnectClosedCase();if fromWindow{notch?.collapse()}
             }
             refreshHome();return
